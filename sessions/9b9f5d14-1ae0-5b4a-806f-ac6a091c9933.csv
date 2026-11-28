@@ -1,0 +1,8 @@
+message_id,timestamp,turn,session_id,repo,model,source,agent,agent_id,input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens,cache_write_1h_tokens,speed,web_search_requests,inference_geo,skill_use
+msg_011ChVmS79ah2mypKHaogCRa,2026-11-28T18:03:41.721Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,25511,63252,192,25511,standard,0,global,
+msg_011ChVmSTKGgTj1qRBxc4pLY,2026-11-28T18:03:46.877Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,3003,88763,208,3003,standard,0,global,
+msg_011ChVmShr9L8H9R4pHFn3Xx,2026-11-28T18:03:49.287Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,1161,91766,254,1161,standard,0,global,
+msg_011ChVmSvyS5QejpBVsBzqK8,2026-11-28T18:03:53.381Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,814,92927,217,814,standard,0,global,
+msg_011ChVmTE9ndeTF43NZriAYJ,2026-11-28T18:03:57.188Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,1789,93741,174,1789,standard,0,global,
+msg_011ChVmTTjc7DLfcPeMHqees,2026-11-28T18:04:00.293Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,810,95530,194,810,standard,0,global,
+msg_011ChVmTv6NBS2YNeTCW4KeT,2026-11-28T18:04:11.403Z,1,9b9f5d14-1ae0-5b4a-806f-ac6a091c9933,archimedes_plugins,claude-opus-5-5,main,main,,2,1298,96340,644,1298,standard,0,global,
