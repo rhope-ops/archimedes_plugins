@@ -37,16 +37,15 @@ test('the band shows the running tool; with no task done there is no estimate', 
   await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run tests' })
   {
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-    expect((await ui.find({ type: 'Text', text: /Run tests/ }))?.text?.trim()).toBe('Bash: Run tests')
     // No history yet: no estimate and no "learning" label; the meter sweeps.
     expect(await ui.find({ type: 'Text', text: /learning/ })).toBeUndefined()
     await ui.unmount()
   }
   {
-    // Desktop: 3 rows. Row 1 the estimate, row 2 the tool, row 3 the cell meter. No step counts.
+    // Desktop: one row: clock, goal, slim meter. No step counts, and no row for the tool.
     const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-    expect((await ui.find({ key: 'row1' }))?.text).not.toContain('learning')
-    expect((await ui.find({ key: 'row2' }))?.text).toContain('Bash: Run tests')
+    expect((await ui.find({ key: 'row' }))?.text).not.toContain('learning')
+    expect(await ui.find({ key: 'row2' })).toBeUndefined()
     expect((await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join(' ')).not.toContain('steps')
     await ui.unmount()
   }
@@ -104,9 +103,8 @@ function taskEngine(on: Parameters<Body>[1], clock: { ms: number }) {
 async function band($: Parameters<Body>[0]) {
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   const eta = (await ui.find({ type: 'Text', text: /left|learning|longer/ }))?.text?.trim()
-  const step = (await ui.find({ type: 'Text', text: /task \d+ of/ }))?.text ?? ''
-  await ui.unmount()
-  return { eta, step }
+    await ui.unmount()
+  return { eta }
 }
 
 const create = (s: string) => ({ tool: 'TaskCreate', subject: s, description: s }) as const
@@ -123,8 +121,7 @@ test('a task list drives the ETA', async ($, on) => {
   await $.tool.call(set('1', 'completed'))
   // 30 s for 1 task, 3 tasks left: 90 s.
   const b = await band($)
-  expect(b.eta).toBe('~1m30s left')
-  expect(b.step).toContain('task 2 of 4')
+  expect(b.eta).toContain('~1m30s left')
 })
 
 test('a new list in a later turn still drives the ETA', async ($, on) => {
@@ -145,8 +142,7 @@ test('a new list in a later turn still drives the ETA', async ($, on) => {
   await $.tool.call(set('5', 'completed'))
   // 20 s for 1 task of the new list, 2 left: 40 s.
   const b = await band($)
-  expect(b.eta).toBe('~40s left')
-  expect(b.step).toContain('task 2 of 3')
+  expect(b.eta).toContain('~40s left')
 })
 
 test('TodoWrite replaces the list, and a new list counts in its own turn', async ($, on) => {
@@ -171,7 +167,7 @@ test('TodoWrite replaces the list, and a new list counts in its own turn', async
   clock.ms = 60_000
   await $.tool.call(todo(1, 3))
   // 10 s for 1 task, 2 left: 20 s.
-  expect((await band($)).eta).toBe('~20s left')
+  expect((await band($)).eta).toContain('~20s left')
 })
 
 test('a reopened task, an unknown id and a failed update count for nothing', async ($, on) => {
@@ -188,7 +184,6 @@ test('a reopened task, an unknown id and a failed update count for nothing', asy
   const b = await band($)
   // 0 done, 3 tasks: no estimate by tasks yet.
   expect(b.eta ?? '').toBe('')
-  expect(b.step).toContain('task 1 of 3')
 })
 
 test('parallel task calls lose no update', async ($, on) => {
@@ -201,8 +196,7 @@ test('parallel task calls lose no update', async ($, on) => {
   await Promise.all([$.tool.call(set('1', 'completed')), $.tool.call(set('2', 'completed'))])
   const b = await band($)
   // 20 s for 2 tasks, 2 left: 20 s.
-  expect(b.step).toContain('task 3 of 4')
-  expect(b.eta).toBe('~20s left')
+  expect(b.eta).toContain('~20s left')
 })
 
 test('todos with the same text stay separate tasks', async ($, on) => {
@@ -222,7 +216,7 @@ test('todos with the same text stay separate tasks', async ($, on) => {
   clock.ms = 20_000
   await $.tool.call(todos(2))
   // 10 s per task, 2 left: 20 s.
-  expect((await band($)).eta).toBe('~20s left')
+  expect((await band($)).eta).toContain('~20s left')
 })
 
 test('the band shows the goal, not "Thinking": the model summary, then the task in progress', async ($, on) => {
@@ -262,11 +256,11 @@ test('the band shows the goal, not "Thinking": the model summary, then the task 
   }
 
   await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run tests' })
-  // A running tool shows on row 2, under the goal.
+  // A running tool does not show: the band is one row, the goal alone.
   for (const surface of ['desktop', 'terminal'] as const) {
     const all = await texts(surface)
     expect(all).toContain('Polish the subagents pane')
-    expect(all).toContain('Bash: Run tests')
+    expect(all).not.toContain('Bash: Run tests')
   }
 
   // A task in progress names the goal instead.

@@ -28,6 +28,8 @@ export type Progress = {
   outcome: string
   promptChars: number
   predictedMs: number | null
+  // The model's guess of the turn's length from the prompt, in ms; null until it answers.
+  guessMs: number | null
   // Tasks that became completed during this turn.
   completedInTurn: string[]
   // The bar's shown fill (0..1): eases toward the estimate and never goes back in a turn.

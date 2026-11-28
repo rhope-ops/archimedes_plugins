@@ -2,26 +2,20 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Plan, Progress, TaskList } from '../types'
-import { duration, estimate } from './eta'
+import { duration, estimate, guessOf } from './eta'
 import type { Estimate } from './eta'
 import { activeTitle, apply, applyChange, completedChange } from './tasks'
 import {
-  ROLE_HEX,
-  ROLE_NAMED,
   SPIN,
   STATE_HEX,
   STATE_NAMED,
   bar,
   ease,
   fit,
-  fitPath,
-  gap,
   cells as cellWidth,
   meter,
   roleOf,
-  row1 as fitRow1,
-  GUTTER,
-  splitPath,
+  MIN_BAR,
   stateOf,
   sweep,
   verdict,
@@ -31,7 +25,7 @@ import type { Change } from './tasks'
 
 // Change a tag when its value's fields change: it declines what an older version stored.
 const progress = atom({ plugin: 'task-progress', key: 'progress' } as const, null, {
-  shape: 'progress-6',
+  shape: 'progress-7',
 })
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [], { shape: 'tasks-3' })
 const now = atom({ plugin: 'task-progress', key: 'now' } as const, 0)
@@ -42,7 +36,9 @@ const agentTypes = atom({ plugin: 'task-progress', key: 'agentTypes' } as const,
 // The band redraws this often while a turn runs, so the bar moves smoothly.
 const TICK_MS = 150
 // Cells of the desktop meter.
-const CELLS = 40
+const CELLS = 24
+// Width of the desktop meter, in the row.
+const BAR_WIDTH = 120
 const TRACK_HEX = '#8a94a633'
 
 const READS = new Set(['Read', 'NotebookRead'])
@@ -67,7 +63,9 @@ function describe(tool: string, input: Record<string, unknown>): string {
 const GOAL_SYSTEM =
   "You label what a person's request to a coding assistant is for. Reply with only the goal as a short phrase " +
   'of 3 to 7 words in sentence case: the intent, not the steps (for example "Polish the subagents pane" or ' +
-  '"Find why the login test fails"). No quotes, no period, nothing else.'
+  '"Find why the login test fails"). No quotes, no period. Then, on a second line, "seconds: N": how long the ' +
+  'assistant will probably take to do the whole request, a whole number of seconds (a quick answer 10, a small edit ' +
+  '60, a feature 600, a large build 1800). Nothing else.'
 const MIN_GOAL_PROMPT = 12
 
 export function cleanGoal(text: string): string {
@@ -105,7 +103,7 @@ async function track($: EngineInterface, tool: string, args: Record<string, unkn
     // The first estimate of the turn's length, for the verdict at its end.
     const t = await $.clock.now()
     const list = await read($, tasks)
-    await patch($, p => (!p.isRunning || p.predictedMs !== null ? p : { ...p, predictedMs: firstGuess(t - p.startedAt, planOf(list, p.completedInTurn)) }))
+    await patch($, p => (!p.isRunning || p.predictedMs !== null ? p : { ...p, predictedMs: firstGuess(t - p.startedAt, planOf(list, p.completedInTurn), p.guessMs) }))
   }
 }
 
@@ -125,8 +123,8 @@ function targetOf(est: Estimate, elapsedMs: number): number | null {
 }
 
 // The whole turn's length by the first estimate, or null with none yet.
-function firstGuess(elapsedMs: number, plan: Plan): number | null {
-  const est = estimate(elapsedMs, plan)
+function firstGuess(elapsedMs: number, plan: Plan, guessMs: number | null): number | null {
+  const est = estimate(elapsedMs, plan, guessMs)
   return est.kind === 'eta' ? elapsedMs + est.leftMs : null
 }
 
@@ -144,7 +142,7 @@ async function startTicker($: EngineInterface): Promise<{ cancel: () => void }> 
       await patch($, p => {
         if (!p.isRunning) return p
         const elapsedMs = Math.max(0, ms - p.startedAt)
-        const est = estimate(elapsedMs, planOf(list, p.completedInTurn))
+        const est = estimate(elapsedMs, planOf(list, p.completedInTurn), p.guessMs)
         const shownFrac = ease(p.shownFrac, targetOf(est, elapsedMs))
         return shownFrac === p.shownFrac ? p : { ...p, shownFrac }
       })
@@ -170,11 +168,18 @@ async function askGoal($: EngineInterface, turnId: string, text: string): Promis
   const timer = await $.clock.after(10, async () => {
     try {
       const r = await $.model.complete(
-        { model: 'haiku', system: GOAL_SYSTEM, prompt: text.slice(0, 4000), maxTokens: 200, effort: 'low', timeoutMs: 15000 },
+        { model: 'haiku', system: GOAL_SYSTEM, prompt: text.slice(0, 4000), maxTokens: 300, effort: 'low', timeoutMs: 15000 },
         { signal: stop.signal },
       )
       const goal = r.isAnswered ? cleanGoal(r.text) : ''
-      if (goal !== '') await patch($, p => (p.turnId === turnId ? { ...p, goal } : p))
+      const guessMs = r.isAnswered ? guessOf(r.text) : null
+      if (goal !== '' || guessMs !== null) {
+        await patch($, p =>
+          p.turnId !== turnId
+            ? p
+            : { ...p, goal: goal !== '' ? goal : p.goal, guessMs, predictedMs: p.predictedMs ?? guessMs },
+        )
+      }
     } catch {}
   })
   goalCall.now = { cancel: timer.cancel, stop }
@@ -235,6 +240,7 @@ export const register: Register = on => {
         outcome: '',
         promptChars: e.text.length,
         predictedMs: null,
+        guessMs: null,
         completedInTurn: [],
         shownFrac: 0,
         file: '',
@@ -328,14 +334,9 @@ export const register: Register = on => {
     // What the turn is for: the task in progress, else the model's summary of the prompt.
     // A task left in progress by an earlier turn does not hide this turn's goal.
     const goal = (p.hasTaskChange ? activeTitle(taskList) : '') || p.goal
-    // Read live, so background subagents from an earlier turn count too.
-    const subagents = p.isRunning
-      ? (await $.agent.list()).filter(a => a.kind === 'local_agent' && a.status === 'running').length
-      : 0
-    const advisor = await read($, advisorSession)
 
     // The state, its color, and the fill.
-    const est = p.isRunning ? estimate(elapsedMs, plan) : null
+    const est = p.isRunning ? estimate(elapsedMs, plan, p.guessMs) : null
     const v = !p.isRunning && p.outcome === 'Done' && p.predictedMs !== null ? verdict(p.predictedMs, elapsedMs) : null
     // An estimate can vanish mid-turn (the last task done): then the bar
     // keeps its fill and its running color instead of going back to the learning sweep.
@@ -362,7 +363,6 @@ export const register: Register = on => {
     // Row 1: the spinner (or the end mark) and the clock; the goal; the estimate at the right.
     const mark = p.isRunning ? (SPIN[Math.floor(elapsedMs / 250) % SPIN.length] ?? '◐') : state === 'ok' ? '✓' : state === 'over' ? '●' : '✕'
     const head = `${mark} ${clock(elapsedMs)}`
-    const taskText = plan.total > 0 ? `task ${Math.min(plan.done + (p.isRunning ? 1 : 0), plan.total)} of ${plan.total}` : ''
     let eta = ''
     // No label while the estimate learns: the meter's sweep says it, and "n/5" told nobody anything.
     if (est?.kind === 'eta') eta = `~${duration(est.leftMs)} left`
@@ -371,25 +371,8 @@ export const register: Register = on => {
     else eta = p.outcome
     const percent = p.isRunning && frac !== null && frac < 1 && est?.kind === 'eta' ? `${Math.round(frac * 100)}%` : ''
 
-    // Row 2: what is worked on at the left; the advisor count at the right.
-    // A file shows as verb, folder and name: the folder gives way first, the name stays.
-    const role = (p.fileRole || 'main') as Role
-    let who = ''
-    let verb = ''
-    let dir = ''
-    let name = ''
-    let left = ''
-    if (p.isRunning && p.file !== '') {
-      who = role
-      verb = p.fileVerb
-      ;({ dir, name } = splitPath(p.file, cwd))
-    } else if (p.isRunning && p.current !== '') left = p.current
-    else if (p.isRunning && subagents > 0) left = `${subagents} subagent${subagents === 1 ? '' : 's'} running`
-    else if (p.isRunning) left = 'thinking'
-    else left = p.changed.length === 0 ? 'no files changed' : `${p.changed.length} file${p.changed.length === 1 ? '' : 's'} changed`
-    const advisorText = advisor > 0 ? `advisor ×${advisor}` : ''
-    // One square per advisor call in this turn: the same mark as the role square at the left.
-    const pips = '■'.repeat(Math.min(8, p.advisor))
+    // One row, on every surface: the mark and clock, the goal, a slim meter, then "54% · ~2m left".
+    const metrics = [percent, eta].filter(x => x !== '')
 
     if (!isTerminal) {
       // One face and one size for every word (only weight and color change), digits of one
@@ -399,78 +382,16 @@ export const register: Register = on => {
           {text}
         </Text>
       )
-      // Rows 1 and 2 share one left column, so the goal and the file start at the same place.
-      // A minimum, not a fixed width: a proportional face never clips the clock or the role.
-      const gutter = (child: ReturnType<typeof tx> | false) => (
-        <Box key="gutter" minWidth={GUTTER} flexShrink={0} flexDirection="row" flexWrap="nowrap">
-          {child}
-        </Box>
-      )
-      const right: ReturnType<typeof tx>[] = []
-      if (eta !== '') right.push(tx('eta', eta, { color, weight: 'semibold' }))
-      if (taskText !== '') {
-        if (right.length > 0) right.push(tx('dot', '·', { dimColor: true }))
-        right.push(tx('task', taskText, { dimColor: true }))
-      }
-      if (percent !== '') right.push(tx('pct', percent, { weight: 'semibold' }))
-      // Rows 1 and 2 share one right column too: the width of the wider of the two, each row's
-      // text flush right in it, so "task 1 of 3" and "advisor ×1" end and start in line.
-      const right1 = [eta, eta !== '' && taskText !== '' ? '·' : '', taskText, percent].filter(x => x !== '').join(' ')
-      const right2 = [advisorText, pips].filter(x => x !== '').join(' ')
-      const rightW = Math.max(cellWidth(right1), cellWidth(right2))
-      const rightCol = (key: string, children: ReturnType<typeof tx>[] | ReturnType<typeof tx> | false) => (
-        <Box key={key} minWidth={rightW} flexShrink={0} flexDirection="row" flexWrap="nowrap" justifyContent="flex-end" alignItems="center" columnGap={1}>
-          {children}
-        </Box>
-      )
       const cellsNow = meter(CELLS, frac, Math.floor(elapsedMs / TICK_MS))
       return (
-        <Box flexDirection="column" rowGap={0}>
-          <Box key="row1" flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={1}>
-            {gutter(tx('head', head, { color, weight: 'bold' }))}
-            <Box key="goal" flexGrow={1} flexShrink={1} minWidth={0}>
-              {tx('goal', goal, { weight: 'semibold', ...(p.isRunning ? {} : { dimColor: true }) })}
-            </Box>
-            {rightW > 0 && rightCol('metrics', right)}
+        <Box key="row" flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={2}>
+          <Box key="head" flexShrink={0}>
+            {tx('head', head, { color, weight: 'bold' })}
           </Box>
-          <Box key="row2" flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={1}>
-            {gutter(who !== '' && tx('who', `■ ${who}`, { color: ROLE_HEX[role], weight: 'semibold' }))}
-            <Box key="now" flexGrow={1} flexShrink={1} minWidth={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
-              {who !== '' ? (
-                [
-                  <Box key="verb" flexShrink={0}>{tx('verb', verb, { dimColor: true })}</Box>,
-                  <Box key="path" flexShrink={1} minWidth={0} flexDirection="row" flexWrap="nowrap">
-                    {dir !== '' && (
-                      <Box key="dir" flexShrink={100} minWidth={0}>
-                        {tx('dir', dir, { dimColor: true })}
-                      </Box>
-                    )}
-                    <Box key="name" flexShrink={1} minWidth={0}>{tx('name', name)}</Box>
-                  </Box>,
-                ]
-              ) : (
-                <Box key="what" flexShrink={1} minWidth={0}>
-                  {tx('what', left, { dimColor: true })}
-                </Box>
-              )}
-            </Box>
-            {rightW > 0 &&
-              rightCol(
-                'advisor',
-                // One Text, so the squares sit on the count's own line.
-                advisorText !== '' && (
-                  <Text key="advisor" tabular wrap="end" maxLines={1} dimColor>
-                    {advisorText}
-                    {pips !== '' && (
-                      <Text key="pips" color={ROLE_HEX.main} dimColor={false}>
-                        {` ${pips}`}
-                      </Text>
-                    )}
-                  </Text>
-                ),
-              )}
+          <Box key="goal" flexGrow={1} flexShrink={1} minWidth={0}>
+            {tx('goal', goal, { weight: 'semibold', ...(p.isRunning ? {} : { dimColor: true }) })}
           </Box>
-          <Box key="bar" flexDirection="row" flexWrap="nowrap" overflow="hidden" columnGap="xs">
+          <Box key="bar" width={BAR_WIDTH} flexShrink={0} flexDirection="row" flexWrap="nowrap" overflow="hidden" columnGap="xs">
             {cellsNow.map((c, i) => (
               <Box
                 key={`c${i}`}
@@ -485,96 +406,56 @@ export const register: Register = on => {
               </Box>
             ))}
           </Box>
+          {metrics.length > 0 && (
+            <Box key="metrics" flexShrink={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+              {percent !== '' && tx('pct', percent, { weight: 'semibold' })}
+              {percent !== '' && eta !== '' && tx('dot', '·', { dimColor: true })}
+              {eta !== '' && tx('eta', eta, { color, weight: 'semibold' })}
+            </Box>
+          )}
         </Box>
       )
     }
 
-    // Terminal: monospace cells, so each row is laid out to exactly the width.
-    if (rows < 2) {
-      // One row: the bar sits inline, the estimate after it.
-      const tailText = [eta, percent].filter(x => x !== '').join(' ')
-      const tail = tailText === '' ? '' : ` ${tailText}`
-      const r1 = fitRow1(width, head, '', tail, tail, '')
-      const filled = frac === null ? null : bar(r1.barWidth, frac)
-      const moving = frac === null ? sweep(r1.barWidth, Math.floor(elapsedMs / TICK_MS)) : null
+    // Terminal: monospace cells, so the row is laid out to exactly the width.
+    const headT = `${head} `
+    if (cellWidth(headT) >= width) {
       return (
         <Box>
           <Text color={color} weight="bold" wrap="clip">
-            {r1.head}
+            {fit(headT, width)}
           </Text>
-          {filled !== null ? <Text color={color}>{filled.fill}</Text> : <Text dimColor>{moving?.before ?? ''}</Text>}
-          {filled !== null ? <Text dimColor>{filled.empty}</Text> : <Text color={color}>{(moving?.glow ?? '').replace(/[▒▓]/g, '█')}</Text>}
-          {moving !== null && <Text dimColor>{moving.after}</Text>}
-          {r1.tail !== '' && <Text color={color}>{r1.tail}</Text>}
         </Box>
       )
     }
-
-    // Rows 1 and 2 share a left column of GUTTER cells when the row has room, so the goal and
-    // the file start in the same cell.
-    const col = width >= GUTTER * 4 ? GUTTER + 1 : 0
-    const pad = (text: string) => (col > 0 ? `${text}${' '.repeat(Math.max(1, col - cellWidth(text)))}` : `${text} `)
-
-    // Row 1: head, goal (cut first), then the estimate, the task and the percent at the right.
-    const etaT = eta
-    const taskT = taskText !== '' ? `${etaT !== '' ? ' · ' : ''}${taskText}` : ''
-    const pctT = percent !== '' ? ` ${percent}` : ''
-    const rightCells = cellWidth(etaT) + cellWidth(taskT) + cellWidth(pctT)
-    const headT = pad(head)
-    const fitRight = rightCells + cellWidth(headT) + 1 <= width
-    const goalT = fitRight ? fit(goal, Math.max(0, width - cellWidth(headT) - rightCells - 1)) : ''
-    // No room for the right side: the head alone, padded to the width.
-    const space1 = fitRight
-      ? gap(cellWidth(headT) + cellWidth(goalT), rightCells, width)
-      : ' '.repeat(Math.max(0, width - cellWidth(fit(headT, width))))
-    const row1 = (
-      <Box key="row1">
+    const inner = width - cellWidth(headT)
+    let tailT = metrics.length > 0 ? ` ${metrics.join(' · ')}` : ''
+    let barW = Math.min(20, Math.max(MIN_BAR, Math.floor(width * 0.2)))
+    let goalRoom = inner - barW - cellWidth(tailT) - 1
+    if (goalRoom < 6) {
+      // No room for the goal: the meter takes it, then the text gives way.
+      goalRoom = 0
+      barW = inner - cellWidth(tailT)
+      if (barW < MIN_BAR) {
+        tailT = ''
+        barW = inner
+      }
+    }
+    const goalT = goalRoom > 0 ? fit(goal, goalRoom) : ''
+    const space = goalRoom > 0 ? ' '.repeat(goalRoom + 1 - cellWidth(goalT)) : ''
+    const filled = frac === null ? null : bar(barW, frac)
+    const moving = frac === null ? sweep(barW, Math.floor(elapsedMs / TICK_MS)) : null
+    return (
+      <Box>
         <Text color={color} weight="bold" wrap="clip">
-          {fitRight ? headT : fit(headT, width)}
+          {headT}
         </Text>
         {goalT !== '' && <Text weight="bold">{goalT}</Text>}
-        {space1 !== '' && <Text>{space1}</Text>}
-        {fitRight && etaT !== '' && <Text color={color}>{etaT}</Text>}
-        {fitRight && taskT !== '' && <Text dimColor>{taskT}</Text>}
-        {fitRight && pctT !== '' && <Text weight="bold">{pctT}</Text>}
-      </Box>
-    )
-
-    // The bar: the full width, the state's color; while learning a block sweeps along a dim track.
-    const filled = frac === null ? null : bar(width, frac)
-    const moving = frac === null ? sweep(width, Math.floor(elapsedMs / TICK_MS)) : null
-    const barRow = (
-      <Box key="bar">
+        {space !== '' && <Text>{space}</Text>}
         {filled !== null ? <Text color={color}>{filled.fill}</Text> : <Text dimColor>{moving?.before ?? ''}</Text>}
         {filled !== null ? <Text dimColor>{filled.empty}</Text> : <Text color={color}>{(moving?.glow ?? '').replace(/[▒▓]/g, '█')}</Text>}
         {moving !== null && <Text dimColor>{moving.after}</Text>}
-      </Box>
-    )
-    if (rows < 3) return <Box flexDirection="column">{row1}{barRow}</Box>
-
-    // Row 2: what is worked on at the left (the role in its color), the advisor at the right.
-    // What gives way on a narrow row: the pips, then the advisor count, then the role.
-    // A path is cut at its start, so the file name stays.
-    let rightT = advisorText !== '' ? `${advisorText}${pips !== '' ? ` ${pips}` : ''}` : ''
-    // Keep room for the left column, one cell of text and the gap.
-    const keep = Math.max(12, col + 2)
-    if (cellWidth(rightT) + keep > width) rightT = advisorText
-    if (cellWidth(rightT) + keep > width) rightT = ''
-    const whoRaw = who !== '' && cellWidth(`■ ${who}`) + cellWidth(rightT) + 2 <= width ? `■ ${who}` : ''
-    const whoT = whoRaw !== '' ? pad(whoRaw) : col > 0 ? ' '.repeat(col) : ''
-    const room = Math.max(0, width - cellWidth(whoT) - cellWidth(rightT) - 1)
-    const leftT = who !== '' ? fitPath(`${verb} `, `${dir}${name}`, room) : fit(left, room)
-    const space2 = gap(cellWidth(whoT) + cellWidth(leftT), cellWidth(rightT), width)
-    return (
-      <Box flexDirection="column">
-        {row1}
-        <Box key="row2">
-          {whoT !== '' && <Text color={ROLE_NAMED[role]}>{whoT}</Text>}
-          <Text {...(who === '' ? { dimColor: true } : {})}>{leftT}</Text>
-          <Text>{space2}</Text>
-          {rightT !== '' && <Text dimColor>{rightT}</Text>}
-        </Box>
-        {barRow}
+        {tailT !== '' && <Text color={color}>{tailT}</Text>}
       </Box>
     )
   })
