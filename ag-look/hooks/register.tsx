@@ -31,8 +31,8 @@ const { theme, problems } = makeColors({
         'text-muted': '#92929a',
       },
     },
+    git: { added: '#81c995', removed: '#f28b82' },
   },
-  git: { added: '#81c995', removed: '#f28b82' },
 })
 
 const LOOK: ThemeSetArgs = {
