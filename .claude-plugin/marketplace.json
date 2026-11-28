@@ -7,7 +7,7 @@
     {
       "name": "task-progress",
       "source": "./task-progress",
-      "description": "Band above the prompt, 3 rows: goal, clock and time left; the file in use and the advisor count; a cell meter colored by state"
+      "description": "One-row band above the prompt: clock, goal, a slim meter, then estimated % done and time left (from the task list, else a model guess from the prompt)"
     },
     {
       "name": "agents-pane",
@@ -23,6 +23,11 @@
       "name": "cache-tax",
       "source": "./cache-tax",
       "description": "Band that warns before the prompt cache goes cold and says how much the next message re-reads"
+    },
+    {
+      "name": "ag-look",
+      "source": "./ag-look",
+      "description": "Antigravity-style look: near-black surfaces, clean sans text with no reply bubble, muted tool rows"
     }
   ],
   "description": "Claude Code mods that show what Claude does now: progress, agents, files, advisor calls, cache"

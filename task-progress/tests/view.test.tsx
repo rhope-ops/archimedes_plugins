@@ -119,13 +119,13 @@ async function plan($: Parameters<Body>[0], clock: { ms: number }, n: number, do
   for (let i = 1; i <= done; i++) await $.tool.call({ tool: 'TaskUpdate', taskId: String(i), status: 'completed' })
 }
 
-test('terminal: 3 rows, each exactly the width, in each state', async ($, on) => {
+test('terminal: one row, exactly the width, in each state', async ($, on) => {
   const clock = { ms: 0 }
   engine(on, clock, { n: 0 }, false)
   taskTools(on)
-  const rows = async (cols: number) => {
+  const row = async (cols: number) => {
     const ui = await $.ui.mount({ ...BAND(cols, 3), surface: 'terminal' })
-    const r = await Promise.all(['row1', 'row2', 'bar'].map(async key => (await ui.find({ key }))?.text ?? ''))
+    const r = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join('')
     await ui.unmount()
     return r
   }
@@ -133,93 +133,69 @@ test('terminal: 3 rows, each exactly the width, in each state', async ($, on) =>
   await $.turn.start({ text: 'go', turnId: 't0' })
   await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the test suite' })
   clock.ms = 7_000
-  expect((await rows(100))[0]).not.toContain('learning')
+  expect(await row(100)).not.toContain('learning')
   await $.turn.complete({ turnId: 't0', ...END })
 
   // 3 tasks, 1 done at 30 s: 60 s left, so the first estimate of the turn is 1m30s.
   clock.ms = 100_000
   await $.turn.start({ text: 'go', turnId: 't6' })
   await plan($, clock, 3, 1, 130_000)
-  await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'a', new_string: 'b' })
   for (const cols of [40, 60, 100, 160]) {
-    const r = await rows(cols)
-    for (const row of r) expect(cells(row)).toBe(cols)
-    expect(r[1]).toMatch(/■ main +edits src\/app\.ts/)
-    // From 44 columns, row 2's text starts in the same cell as row 1's goal (after the gutter).
-    if (cols >= 44) expect((r[1] ?? '').indexOf('edits')).toBe(12)
+    const r = await row(cols)
+    expect(cells(r)).toBe(cols)
+    if (cols >= 60) expect(r).toMatch(/\d+% · ~1m left/)
   }
 
   clock.ms += 60_000
   await $.turn.complete({ turnId: 't6', ...END })
-  const end = await rows(100)
-  expect(end[0]).toContain('est 1m30s ✓')
-  // Review fix: at every width, each row is exactly that wide (no off-by-one at the column edges).
-  for (let cols = 20; cols <= 120; cols++) for (const row of await rows(cols)) expect(`${cols}:${cells(row)}:${row}`).toBe(`${cols}:${cols}:${row}`)
-  expect(end[1]).toContain('1 file changed')
-  expect(end[2]).toBe('█'.repeat(100))
+  expect(await row(100)).toContain('est 1m30s ✓')
+  // At every width, the row is exactly that wide (no off-by-one at the column edges).
+  for (let cols = 20; cols <= 120; cols++) {
+    const r = await row(cols)
+    expect(`${cols}:${cells(r)}`).toBe(`${cols}:${cols}`)
+  }
 })
 
-test('desktop: 3 rows; estimate at the right, then file and advisor, then the cell meter', async ($, on) => {
+test('desktop: one row: clock, goal, slim meter, then percent and time left', async ($, on) => {
   const clock = { ms: 0 }
-  const advisorCalls = { n: 0 }
-  engine(on, clock, advisorCalls)
+  engine(on, clock, { n: 0 }, false)
+  taskTools(on)
   await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.tool.call({ tool: 'Bash', command: 'npm test', description: 'Run the test suite' })
   clock.ms = 47_000
   let ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
-  expect((await ui.find({ key: 'row1' }))?.text).not.toContain('learning')
+  expect((await ui.find({ key: 'row' }))?.text).not.toContain('learning')
   expect((await ui.find({ type: 'Text', text: /0:47/ }))?.props?.tabular).toBe(true)
   // Nothing at the right while the estimate learns: no empty box either.
   expect(await ui.find({ key: 'metrics' })).toBeUndefined()
-  expect((await ui.find({ key: 'row2' }))?.text).toContain('Bash: Run the test suite')
-  // No advisor call yet: no advisor text.
-  expect((await ui.find({ key: 'advisor' }))).toBeUndefined()
-  // Learning: 40 cells, 6 of them lit in the learning color; the rest the track.
+  // One row only: no tool row, no advisor, no gutters.
+  expect(await ui.find({ key: 'row2' })).toBeUndefined()
+  expect(await ui.find({ key: 'advisor' })).toBeUndefined()
+  // Learning: 24 cells, 6 of them lit in the learning color; the rest the track.
   const cellsNow = (await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? ''))
-  expect(cellsNow.length).toBe(40)
+  expect(cellsNow.length).toBe(24)
   expect(cellsNow.filter(c => c.props.backgroundColor === STATE_HEX.learning).length).toBeLessThanOrEqual(6)
   expect((await ui.find({ key: 'bar' }))?.props?.overflow).toBe('hidden')
   await ui.unmount()
 
-  // A subagent's file: its role and color on row 2. Two advisor calls: count and pips.
-  await $.agent.spawn({ tool_use_id: 'x', prompt: 'p', description: 'd', subagentType: 'code-reviewer' } as never)
-  await $.tool.call({ tool: 'Read', file_path: '/repo/hooks/view.ts', agentId: 'w1' } as never)
-  advisorCalls.n = 2
-  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-sonnet-5-5', messageCount: 1 })) {
-    // drain the stream
-  }
+  // One task done: the percent and the time left show together at the right, in one face and size.
+  await $.tool.call({ tool: 'TaskCreate', subject: 'a', description: 'a' })
+  await $.tool.call({ tool: 'TaskCreate', subject: 'b', description: 'b' })
+  clock.ms = 77_000
+  await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
   ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
-  const row2 = await ui.find({ key: 'row2' })
-  expect(row2?.text).toContain('reviewer')
-  // Verb, folder and name in their own Texts: the folder gives way first, the name stays.
-  expect((await ui.find({ key: 'verb' }))?.text).toBe('reads')
-  expect((await ui.find({ key: 'dir' }))?.text).toBe('hooks/')
-  expect((await ui.find({ key: 'name' }))?.text).toBe('view.ts')
-  // The folder gives way long before the name (which still ends in "…" as a last resort).
-  expect(Number((await ui.find({ key: 'dir' }))?.props?.flexShrink)).toBeGreaterThan(Number((await ui.find({ key: 'name' }))?.props?.flexShrink))
-  // The role label never shrinks: it sits in the fixed left column, the same width as the clock's.
-  const gutters = (await ui.findAll({ type: 'Box' })).filter(b => b.key === 'gutter')
-  expect(gutters.length).toBe(2)
-  for (const g of gutters) expect(g.props.minWidth).toBe(GUTTER)
-  // One face and one size: no Text of rows 1 and 2 sets a size or the monospaced face
-  // (the meter's blank cells are the only Texts with a size).
+  const metrics = await ui.find({ key: 'metrics' })
+  expect(metrics?.text).toMatch(/\d+%/)
+  expect(metrics?.text).toContain('left')
   for (const t of (await ui.findAll({ type: 'Text' })).filter(t => t.text !== ' ')) {
     expect(t.props.size).toBeUndefined()
     expect(t.props.mono).toBeUndefined()
   }
-  expect((await ui.find({ type: 'Text', text: /reviewer/ }))?.props?.color).toBe(ROLE_HEX.reviewer)
-  expect((await ui.find({ key: 'advisor' }))?.text).toContain('advisor ×2')
-  expect((await ui.find({ key: 'advisor' }))?.text).toContain('■■')
-  // The right column has one width on rows 1 and 2, flush right.
-  const cols = (await ui.findAll({ type: 'Box' })).filter(b => b.key === 'metrics' || b.key === 'advisor')
-  expect(cols.length).toBe(2)
-  expect(cols[0]?.props.minWidth).toBe(cols[1]?.props.minWidth)
-  for (const c of cols) expect(c.props.justifyContent).toBe('flex-end')
   await ui.unmount()
 })
 
-test('desktop meter: 30% lights 12 of 40 cells in blue; done lights all in green; same cells always', async ($, on) => {
+test('desktop meter: 30% lights 7 of 24 cells in blue; done lights all in green; same cells always', async ($, on) => {
   const clock = { ms: 0 }
   engine(on, clock, { n: 0 }, false)
   taskTools(on)
@@ -235,23 +211,23 @@ test('desktop meter: 30% lights 12 of 40 cells in blue; done lights all in green
   }
   // The fill eases up to 30% (12 cells) and never goes back on the way.
   let cs = await lit()
-  let lit12 = 0
+  let lit7 = 0
   for (let i = 0; i < 40; i++) {
-    expect(cs.length).toBe(40)
+    expect(cs.length).toBe(24)
     const n = cs.filter(c => c === STATE_HEX.running).length
-    expect(n).toBeGreaterThanOrEqual(lit12)
-    lit12 = n
-    if (n === 12) break
+    expect(n).toBeGreaterThanOrEqual(lit7)
+    lit7 = n
+    if (n === 7) break
     await new Promise(r => setTimeout(r, 100))
     cs = await lit()
   }
-  expect(lit12).toBe(12)
+  expect(lit7).toBe(7)
 
   // The verdict compares the first estimate (after task 1: 30 s × 10 = 5m) with the real time.
   clock.ms = 300_000
   await $.turn.complete({ turnId: 't6', ...END })
   cs = await lit()
-  expect(cs.length).toBe(40)
+  expect(cs.length).toBe(24)
   expect(cs.every(c => c === STATE_HEX.ok)).toBe(true)
 })
 
@@ -264,7 +240,7 @@ test('a stopped turn: red, the bar keeps its cells', async ($, on) => {
   await $.turn.complete({ turnId: 't1', reason: 'aborted', answer: '', durationMs: 1, isAborted: true })
   const ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /✕/ }))?.props?.color).toBe(STATE_HEX.fail)
-  expect((await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? '')).length).toBe(40)
+  expect((await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? '')).length).toBe(24)
   await ui.unmount()
 })
 
@@ -360,7 +336,7 @@ test('review fix: the bar keeps its fill when the estimate goes away mid-turn', 
   await new Promise(r => setTimeout(r, 1200))
   await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'completed' })
   const ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
-  expect((await ui.find({ key: 'row1' }))?.text).not.toContain('learning')
+  expect((await ui.find({ key: 'row' }))?.text).not.toContain('learning')
   const cs = (await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? ''))
   expect(cs.filter(c => c.props.backgroundColor === STATE_HEX.running).length).toBeGreaterThan(6)
   await ui.unmount()
