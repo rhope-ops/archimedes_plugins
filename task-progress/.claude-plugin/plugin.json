@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "1.0.0",
-  "description": "One-row band above the prompt: clock, goal, a slim meter, then estimated % done and time left (from the task list, else a model guess from the prompt)",
+  "version": "1.1.0",
+  "description": "One-row band above the prompt: clock, goal, estimated % done and time left; on desktop the row itself fills as the bar",
   "types": "./types/index.d.ts"
 }

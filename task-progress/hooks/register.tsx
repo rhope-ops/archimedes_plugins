@@ -13,7 +13,6 @@ import {
   ease,
   fit,
   cells as cellWidth,
-  meter,
   roleOf,
   MIN_BAR,
   stateOf,
@@ -35,11 +34,14 @@ const agentTypes = atom({ plugin: 'task-progress', key: 'agentTypes' } as const,
 
 // The band redraws this often while a turn runs, so the bar moves smoothly.
 const TICK_MS = 150
-// Cells of the desktop meter.
-const CELLS = 24
-// Width of the desktop meter, in the row.
-const BAR_WIDTH = 120
-const TRACK_HEX = '#8a94a633'
+// The desktop row's fill: hex alpha of the tint, of its leading edge, and of the learning glow.
+const FILL_ALPHA = '2e'
+const EDGE_ALPHA = '99'
+const SWEEP_ALPHA = '24'
+// The leading edge is this many cells wide; the glow is this wide and moves this far each tick.
+const EDGE_CELLS = 0.5
+const SWEEP_CELLS = 12
+const SWEEP_STEP = 1
 
 const READS = new Set(['Read', 'NotebookRead'])
 const WRITES = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
@@ -364,53 +366,57 @@ export const register: Register = on => {
     const mark = p.isRunning ? (SPIN[Math.floor(elapsedMs / 250) % SPIN.length] ?? '◐') : state === 'ok' ? '✓' : state === 'over' ? '●' : '✕'
     const head = `${mark} ${clock(elapsedMs)}`
     let eta = ''
-    // No label while the estimate learns: the meter's sweep says it, and "n/5" told nobody anything.
+    // No label while the estimate learns: the moving glow says it, and "n/5" told nobody anything.
     if (est?.kind === 'eta') eta = `~${duration(est.leftMs)} left`
     else if (est !== null) eta = ''
     else if (v !== null) eta = `est ${duration(p.predictedMs ?? 0)} ${v.text}`
     else eta = p.outcome
     const percent = p.isRunning && frac !== null && frac < 1 && est?.kind === 'eta' ? `${Math.round(frac * 100)}%` : ''
 
-    // One row, on every surface: the mark and clock, the goal, a slim meter, then "54% · ~2m left".
+    // One row, on every surface: the mark and clock, the goal, then "54% · ~2m left"; the bar is the
+    // row's own background on desktop and phones, and a block bar on the terminal.
     const metrics = [percent, eta].filter(x => x !== '')
 
     if (!isTerminal) {
-      // One face and one size for every word (only weight and color change), digits of one
-      // width, and one cut rule: a Text ends in "…" when its Box is too narrow, never mid-letter.
+      // Desktop and phones: the row is the bar. A soft tint of the state's color fills the row's
+      // background from the left as the turn moves, with a brighter edge where the fill ends; the
+      // words sit on top. Widths are in character cells, so the fill is a share of the row, never
+      // a fixed size that can push past its edge.
       const tx = (key: string, text: string, props: Record<string, string | boolean> = {}) => (
         <Text key={key} tabular wrap="end" maxLines={1} {...props}>
           {text}
         </Text>
       )
-      const cellsNow = meter(CELLS, frac, Math.floor(elapsedMs / TICK_MS))
+      const hex = STATE_HEX[state]
+      const tick = Math.floor(elapsedMs / TICK_MS)
+      let fill: ReturnType<typeof Box> | null = null
+      if (frac !== null && frac > 0) {
+        const pct = `${Math.max(1, Math.round(Math.min(1, frac) * 100))}%`
+        fill = (
+          <Box key="fill" position="absolute" top={0} bottom={0} left={0} width={pct} flexDirection="row" justifyContent="flex-end" backgroundColor={`${hex}${FILL_ALPHA}`}>
+            {frac < 1 && <Box key="edge" width={EDGE_CELLS} backgroundColor={`${hex}${EDGE_ALPHA}`} />}
+          </Box>
+        )
+      } else if (frac === null) {
+        // No estimate yet: a short glow drifts across the row, so the band shows it is alive.
+        const span = Math.max(1, width + SWEEP_CELLS)
+        const left = ((tick * SWEEP_STEP) % span) - SWEEP_CELLS
+        fill = <Box key="sweep" position="absolute" top={0} bottom={0} left={left} width={SWEEP_CELLS} backgroundColor={`${hex}${SWEEP_ALPHA}`} />
+      }
       return (
-        <Box key="row" flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={2}>
+        <Box key="row" position="relative" overflow="hidden" flexDirection="row" flexWrap="nowrap" alignItems="center" columnGap={2} paddingX={1}>
+          {fill}
           <Box key="head" flexShrink={0}>
-            {tx('head', head, { color, weight: 'bold' })}
+            {tx('head', head, { color: hex, weight: 'bold' })}
           </Box>
           <Box key="goal" flexGrow={1} flexShrink={1} minWidth={0}>
             {tx('goal', goal, { weight: 'semibold', ...(p.isRunning ? {} : { dimColor: true }) })}
-          </Box>
-          <Box key="bar" width={BAR_WIDTH} flexShrink={0} flexDirection="row" flexWrap="nowrap" overflow="hidden" columnGap="xs">
-            {cellsNow.map((c, i) => (
-              <Box
-                key={`c${i}`}
-                width={0}
-                flexGrow={1}
-                flexShrink={1}
-                minWidth={0}
-                height={1}
-                backgroundColor={c === 'on' ? STATE_HEX[state] : c === 'edge' ? `${STATE_HEX[state]}88` : TRACK_HEX}
-              >
-                <Text size="caption"> </Text>
-              </Box>
-            ))}
           </Box>
           {metrics.length > 0 && (
             <Box key="metrics" flexShrink={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
               {percent !== '' && tx('pct', percent, { weight: 'semibold' })}
               {percent !== '' && eta !== '' && tx('dot', '·', { dimColor: true })}
-              {eta !== '' && tx('eta', eta, { color, weight: 'semibold' })}
+              {eta !== '' && tx('eta', eta, { color: hex, weight: 'semibold' })}
             </Box>
           )}
         </Box>
