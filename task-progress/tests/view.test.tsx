@@ -156,7 +156,7 @@ test('terminal: one row, exactly the width, in each state', async ($, on) => {
   }
 })
 
-test('desktop: one row: clock, goal, slim meter, then percent and time left', async ($, on) => {
+test('desktop: one row: clock, goal, then percent and time left; the row is the bar', async ($, on) => {
   const clock = { ms: 0 }
   engine(on, clock, { n: 0 }, false)
   taskTools(on)
@@ -172,11 +172,16 @@ test('desktop: one row: clock, goal, slim meter, then percent and time left', as
   // One row only: no tool row, no advisor, no gutters.
   expect(await ui.find({ key: 'row2' })).toBeUndefined()
   expect(await ui.find({ key: 'advisor' })).toBeUndefined()
-  // Learning: 24 cells, 6 of them lit in the learning color; the rest the track.
-  const cellsNow = (await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? ''))
-  expect(cellsNow.length).toBe(24)
-  expect(cellsNow.filter(c => c.props.backgroundColor === STATE_HEX.learning).length).toBeLessThanOrEqual(6)
-  expect((await ui.find({ key: 'bar' }))?.props?.overflow).toBe('hidden')
+  // Learning: no fill, a soft glow drifts across the row; the row clips it, so nothing spills.
+  expect(await ui.find({ key: 'fill' })).toBeUndefined()
+  const glow = await ui.find({ key: 'sweep' })
+  expect(glow?.props?.position).toBe('absolute')
+  expect(String(glow?.props?.backgroundColor)).toContain(STATE_HEX.learning)
+  expect((await ui.find({ key: 'row' }))?.props?.overflow).toBe('hidden')
+  // No fixed width wider than the row: the old 120-cell meter clipped at the side.
+  for (const b of await ui.findAll({ type: 'Box' })) {
+    if (typeof b.props.width === 'number') expect(b.props.width).toBeLessThanOrEqual(12)
+  }
   await ui.unmount()
 
   // One task done: the percent and the time left show together at the right, in one face and size.
@@ -195,7 +200,7 @@ test('desktop: one row: clock, goal, slim meter, then percent and time left', as
   await ui.unmount()
 })
 
-test('desktop meter: 30% lights 7 of 24 cells in blue; done lights all in green; same cells always', async ($, on) => {
+test('desktop fill: 30% of the row in blue with a bright edge; done fills it in green', async ($, on) => {
   const clock = { ms: 0 }
   engine(on, clock, { n: 0 }, false)
   taskTools(on)
@@ -203,35 +208,38 @@ test('desktop meter: 30% lights 7 of 24 cells in blue; done lights all in green;
   // 10 tasks, 3 done at 30 s: 70 s left, so 30% of the turn.
   await $.turn.start({ text: 'go', turnId: 't6' })
   await plan($, clock, 10, 3, 30_000)
-  const lit = async () => {
+  const fill = async () => {
     const ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
-    const cs = (await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? ''))
+    const f = await ui.find({ key: 'fill' })
+    const edge = await ui.find({ key: 'edge' })
     await ui.unmount()
-    return cs.map(c => String(c.props.backgroundColor))
+    return { width: String(f?.props?.width ?? ''), color: String(f?.props?.backgroundColor ?? ''), edge }
   }
-  // The fill eases up to 30% (12 cells) and never goes back on the way.
-  let cs = await lit()
-  let lit7 = 0
+  // The fill eases up to 30% and never goes back on the way.
+  let last = 0
+  let f = await fill()
   for (let i = 0; i < 40; i++) {
-    expect(cs.length).toBe(24)
-    const n = cs.filter(c => c === STATE_HEX.running).length
-    expect(n).toBeGreaterThanOrEqual(lit7)
-    lit7 = n
-    if (n === 7) break
+    const n = Number(f.width.replace('%', ''))
+    expect(n).toBeGreaterThanOrEqual(last)
+    last = n
+    if (n === 30) break
     await new Promise(r => setTimeout(r, 100))
-    cs = await lit()
+    f = await fill()
   }
-  expect(lit7).toBe(7)
+  expect(last).toBe(30)
+  expect(f.color.startsWith(STATE_HEX.running)).toBe(true)
+  expect(f.edge).toBeDefined()
 
-  // The verdict compares the first estimate (after task 1: 30 s × 10 = 5m) with the real time.
   clock.ms = 300_000
   await $.turn.complete({ turnId: 't6', ...END })
-  cs = await lit()
-  expect(cs.length).toBe(24)
-  expect(cs.every(c => c === STATE_HEX.ok)).toBe(true)
+  f = await fill()
+  expect(f.width).toBe('100%')
+  expect(f.color.startsWith(STATE_HEX.ok)).toBe(true)
+  // Done: no leading edge.
+  expect(f.edge).toBeUndefined()
 })
 
-test('a stopped turn: red, the bar keeps its cells', async ($, on) => {
+test('a stopped turn: red, the fill stays where it stood', async ($, on) => {
   const clock = { ms: 0 }
   engine(on, clock, { n: 0 })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -240,7 +248,9 @@ test('a stopped turn: red, the bar keeps its cells', async ($, on) => {
   await $.turn.complete({ turnId: 't1', reason: 'aborted', answer: '', durationMs: 1, isAborted: true })
   const ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /✕/ }))?.props?.color).toBe(STATE_HEX.fail)
-  expect((await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? '')).length).toBe(24)
+  // It stopped before any estimate: no fill and no glow.
+  expect(await ui.find({ key: 'fill' })).toBeUndefined()
+  expect(await ui.find({ key: 'sweep' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -337,7 +347,9 @@ test('review fix: the bar keeps its fill when the estimate goes away mid-turn', 
   await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'completed' })
   const ui = await $.ui.mount({ ...BAND(120, 3), surface: 'desktop' })
   expect((await ui.find({ key: 'row' }))?.text).not.toContain('learning')
-  const cs = (await ui.findAll({ type: 'Box' })).filter(b => /^c\d+$/.test(b.key ?? ''))
-  expect(cs.filter(c => c.props.backgroundColor === STATE_HEX.running).length).toBeGreaterThan(6)
+  // The fill holds (more than the 15% a meter of 6 lit cells of 40 stood for), in the running color.
+  const f = await ui.find({ key: 'fill' })
+  expect(Number(String(f?.props?.width).replace('%', ''))).toBeGreaterThan(15)
+  expect(String(f?.props?.backgroundColor).startsWith(STATE_HEX.running)).toBe(true)
   await ui.unmount()
 })
