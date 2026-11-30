@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Plan, Progress, TaskList } from '../types'
 import { CONTINUE_MS, cleanGoal, isNotification, promptWords } from './goal'
-import { calibrate, cleanRecords, duration, estimate, guessOf, pushRecord } from './eta'
+import { calibrate, cleanRecords, duration, estimate, guessOf, upsertRecord } from './eta'
 import type { Estimate, EtaRecord } from './eta'
 import { apply, applyChange, completedChange, stepGoal } from './tasks'
 import {
@@ -345,8 +345,9 @@ export const register: Register = on => {
           guess: before.guessMs === null ? null : Math.round(before.guessMs / 1000),
           actual: Math.round(Math.max(0, t - before.startedAt) / 1000),
           tasks: (await read($, tasks)).length,
+          startedAt: before.startedAt,
         }
-        const list = pushRecord(await read($, etaRecords), rec)
+        const list = upsertRecord(await read($, etaRecords), rec)
         await update($, etaRecords, () => list)
         await $.store.set(STORE_KEY, list)
       }

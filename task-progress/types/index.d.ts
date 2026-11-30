@@ -7,7 +7,7 @@ export type Plan = {
 
 // One finished turn, kept between sessions: the model's guess (s; null when it made none), the real
 // length (s), and the tasks in the list at the end.
-export type EtaRecord = { guess: number | null; actual: number; tasks: number }
+export type EtaRecord = { guess: number | null; actual: number; tasks: number; startedAt?: number }
 
 export type TaskStatus = 'pending' | 'in_progress' | 'completed'
 

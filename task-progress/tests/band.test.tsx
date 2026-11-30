@@ -59,7 +59,7 @@ test('the band shows the running tool; with no task done there is no estimate', 
     clockMs += 60_000
     await $.turn.complete({ turnId: id, ...DONE })
   }
-  expect(store.get('eta-history')).toEqual(Array.from({ length: 5 }, () => ({ guess: null, actual: expect.any(Number), tasks: 0 })))
+  expect(store.get('eta-history')).toEqual(Array.from({ length: 5 }, () => ({ guess: null, actual: expect.any(Number), tasks: 0, startedAt: expect.any(Number) })))
   const end = await $.ui.mount({ ...BAND, surface: 'terminal' })
   // Done with no estimate: the outcome alone, green.
   const doneText = await end.find({ type: 'Text', text: /Done/ })
@@ -304,7 +304,7 @@ test('stored turns calibrate the guess and the band shows the sample count', asy
 })
 
 // An engine stand-in for the goal and clock tests: the answer of the goal model and the clock are set by the test.
-function goalEngine(on: Parameters<Body>[1], env: { ms: number; answer: string; asked: string[] }) {
+function goalEngine(on: Parameters<Body>[1], env: { ms: number; answer: string; asked: string[]; store?: Map<string, unknown> }) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -315,7 +315,7 @@ function goalEngine(on: Parameters<Body>[1], env: { ms: number; answer: string; 
   on('clock.now', () => ({ value: env.ms }))
   on('agent.list', () => ({ value: [] }))
   on('store.get', () => ({ value: undefined }))
-  on('store.set', () => ({ value: undefined }))
+  on('store.set', (_, e) => (env.store?.set(e.key, e.value), { value: undefined }))
   on('model.complete', (_, e) => {
     env.asked.push(e.prompt)
     return { value: { isAnswered: true, text: env.answer, usage: {} } as never }
@@ -390,4 +390,21 @@ test('the clock shows the whole turn: mid-turn and notification turn.start conti
   env.ms = 510_000
   await $.turn.start({ text: 'a fresh typed prompt', turnId: 't5' })
   expect(await bandText($)).toContain('0:00')
+})
+
+test('a continued turn replaces its ETA record, never adds a second one', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const env = { ms: 0, answer: 'none', asked: [] as string[], store }
+  goalEngine(on, env)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'first typed request here', turnId: 't1' })
+  env.ms = 30_000
+  await $.turn.complete({ turnId: 't1', ...DONE })
+  env.ms = 60_000
+  await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't2' })
+  env.ms = 90_000
+  await $.turn.complete({ turnId: 't2', ...DONE })
+  const list = store.get('eta-history') as { actual: number }[]
+  expect(list.length).toBe(1)
+  expect(list[0]?.actual).toBe(90)
 })

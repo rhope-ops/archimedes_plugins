@@ -38,6 +38,7 @@ The band shows the basis after the time left: `plan 2` (2 tasks done in this tur
 4. With fewer than 5 samples, the mod uses the raw guess.
 5. An estimate from the task list (1 task or more done in this turn) always wins.
 6. task-progress stores only turns that ended with an answer, because only those give a true length. The pane stores every turn, because the spend of a stopped turn is real.
+7. A turn that continues after a notification keeps one record: the later record replaces the earlier one.
 
 ### The goal line
 
@@ -56,13 +57,13 @@ The pane has a baseline block at the top. Each number is Claude Code's own data;
 - **Median and p90**: the middle value and the 90th percentile (nearest rank) of the stored turns. The mod stores the newest 200 turns between sessions. With fewer than 20 stored turns, it shows a seed instead, labeled `seed (week of 2026-11-23)`: median 7 calls and 3,400 output tokens; p90 53 calls and 38,000 output tokens; cost `n/a`.
 - **Turn history**: one row for each turn of this session: number, length, calls, output tokens, cost and cache breaks. A row is amber when its calls or its output tokens are more than p90.
 - **Fix rounds**: the reviewer agents started in the turn, minus the first one.
-- **Review verdict**: for a lane with the reviewer role, the number of lines of its last text that contain the word MAJOR and the number that contain the word MINOR (`MAJOR 1 · MINOR 2`). A lane with a MAJOR line shows the state `MAJOR found`.
+- **Review verdict**: for a lane with the reviewer role, the numbers on the `VERDICT:` line of its last text (`MAJOR 1 · MINOR 2`). A lane with a MAJOR number above 0 shows the state `MAJOR found`.
 - **Brief**: the first 2 lines of the prompt that started the agent, at most 160 characters.
 - **Result state**: `running`, `done`, `failed` or `MAJOR found`.
 - **Skills of a lane**: each skill that the agent loaded, with the method. `tool`: the Skill tool. `read`: a Read of a SKILL.md file. `slice`: a shell command that shows part of a SKILL.md file (grep, sed, head, tail, cat or awk). A slice is amber, because a part of a skill can miss steps.
 
-- **Review verdict, how it is read**: the mod reads the free text of the reviewer. `No MAJOR findings` or `MAJOR findings: none` counts 0. Under a heading `MAJOR` (or `MAJOR findings`), it counts the top-level list items up to the next heading. Else it counts the list items that start with the word `MAJOR`. When the text states nothing, the verdict is hidden. Only an agent with the reviewer role gets a verdict.
-- **Cost record for the token log**: at each turn end the pane writes the `/cost` record (version 1, all older keys unchanged). It has one more key, `turns`: the newest 200 turns of the session, each as `{"started_at": "2026-11-30T15:00:00.000Z", "ended_at": "2026-11-30T15:01:01.000Z", "usd": 0.5}`. The `usd` value is the change of the session `/cost` estimate over the turn. A turn with no cost is left out.
+- **Review verdict, how it is read**: the verdict comes only from the last line of the reviewer's final text that has this form: `VERDICT: MAJOR <n> · MINOR <m>` (backticks around the line, and `|` or `,` in place of `·`, are accepted). With no such line, the pane hides the verdict and never shows `MAJOR found`. Only an agent with the reviewer role gets a verdict.
+- **Cost record for the token log**: at each turn end the pane writes the `/cost` record (version 1, all older keys unchanged). It has one more key, `turns`: the newest 200 turns of the session, each as `{"started_at": "2026-11-30T15:00:00.000Z", "ended_at": "2026-11-30T15:01:01.000Z", "usd": 0.5}`. `started_at` is the moment the pane read the `/cost` estimate at the start of the turn. The `usd` value is the change of the session `/cost` estimate over the turn. A turn with no cost is left out.
 
 The stored records hold numbers and skill names only. They hold no prompt text and no file text.
 

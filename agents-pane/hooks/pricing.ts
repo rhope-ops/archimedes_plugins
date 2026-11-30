@@ -187,7 +187,7 @@ export type CostRecord = {
 
 const iso = (ms: number) => new Date(ms).toISOString()
 
-export function costRecord(l: Ledger, sessionId: string, now: number, turns: readonly { at: number; ms: number; usd: number | null }[] = []): CostRecord {
+export function costRecord(l: Ledger, sessionId: string, now: number, turns: readonly { startedAt: number; at: number; usd: number | null }[] = []): CostRecord {
   const agents = l.order.map(id => l.agents[id]).filter((a): a is AgentSnap => a !== undefined)
   const subUsd = agents.reduce((n, a) => n + (a.usd ?? 0), 0)
   return {
@@ -207,9 +207,9 @@ export function costRecord(l: Ledger, sessionId: string, now: number, turns: rea
       cache_write: l.main.cacheWrite,
     },
     turns: turns
-      .filter((t): t is { at: number; ms: number; usd: number } => t.usd !== null)
+      .filter((t): t is { startedAt: number; at: number; usd: number } => t.usd !== null)
       .slice(-200)
-      .map(t => ({ started_at: iso(t.at - t.ms), ended_at: iso(t.at), usd: t.usd })),
+      .map(t => ({ started_at: iso(t.startedAt), ended_at: iso(t.at), usd: t.usd })),
     subagents: agents.map(a => ({
       agent_id: a.id,
       type: a.type,

@@ -20,7 +20,7 @@ import {
 } from '../hooks/metrics'
 import type { TurnRec } from '../types'
 
-const rec = (calls: number, out: number, usd: number | null = null): TurnRec => ({ at: 1, ms: 1000, calls, out, usd, subs: 0, skills: [], breaks: 0 })
+const rec = (calls: number, out: number, usd: number | null = null): TurnRec => ({ startedAt: 0, at: 1, ms: 1000, calls, out, usd, subs: 0, skills: [], breaks: 0 })
 
 test('median and p90 (nearest rank)', async () => {
   expect(median([5, 1, 3])).toBe(3)
@@ -60,20 +60,17 @@ test('cache break: input plus cache writes over 100,000', async () => {
   expect(isCacheBreak(null)).toBe(false)
 })
 
-test('verdict: the kit reviewer text, in the shapes it is written', async () => {
-  // (a) none
-  expect(verdictOf('No MAJOR findings.\n- a minor nit')).toMatchObject({ major: 0 })
-  expect(verdictOf('MAJOR findings: none')).toMatchObject({ major: 0 })
-  expect(verdictOf('no MINOR finding')).toMatchObject({ minor: 0 })
-  // (b) a heading, then the top-level items; a nested item does not count
-  expect(verdictOf('## MAJOR findings\n1. first\n2. second\n   - nested detail\n\n## MINOR\n- x')).toEqual({ major: 2, minor: 1 })
-  // a real-shaped report
-  const report = ['**MAJOR**', '1. guard gone', '2) test skipped', '', '**MINOR**', '- a', '- b', '- c', '- d', '- e', '', '**Checked and OK**', '- one', '- two'].join('\n')
-  expect(verdictOf(report)).toEqual({ major: 2, minor: 5 })
-  // (c) inline
-  expect(verdictOf('- MAJOR: x\n- MAJOR: y\n1. **MINOR** z')).toEqual({ major: 2, minor: 1 })
-  // (d) unknown
-  expect(verdictOf('The change looks fine, but there is a MAJOR concern about the cache.')).toEqual({ major: null, minor: null })
+test('verdict: only the last VERDICT line counts', async () => {
+  expect(verdictOf('text\nVERDICT: MAJOR 1 · MINOR 2')).toEqual({ major: 1, minor: 2 })
+  expect(verdictOf('text\n`VERDICT: MAJOR 0 · MINOR 5`\n')).toEqual({ major: 0, minor: 5 })
+  expect(verdictOf('VERDICT: MAJOR 3 | MINOR 4')).toEqual({ major: 3, minor: 4 })
+  expect(verdictOf('VERDICT: MAJOR 3, MINOR 4')).toEqual({ major: 3, minor: 4 })
+  // The last of two lines wins.
+  expect(verdictOf('VERDICT: MAJOR 9 · MINOR 9\nmore\nVERDICT: MAJOR 1 · MINOR 0')).toEqual({ major: 1, minor: 0 })
+  // No line: unknown, whatever the text says.
+  expect(verdictOf('No MAJOR findings.')).toEqual({ major: null, minor: null })
+  expect(verdictOf('**MAJOR**\n1. a\n2. b\n- MAJOR: x\nMAJOR MAJOR MAJOR')).toEqual({ major: null, minor: null })
+  expect(verdictOf('The VERDICT: MAJOR 1 · MINOR 2 is inline')).toEqual({ major: null, minor: null })
   expect(fixRounds(0)).toBe(0)
   expect(fixRounds(1)).toBe(0)
   expect(fixRounds(3)).toBe(2)
@@ -121,7 +118,7 @@ test('result state: running, done, failed, MAJOR found', async () => {
 
 test('turn records: cost is the session cost change; newest 200; bad stored values dropped', async () => {
   const live = { startedAt: 0, startUsd: 1, calls: 4, out: 90, subs: 1, reviewers: 0, breaks: 1, skills: [] }
-  expect(recordOf(live, 61_400, 1.5, 9)).toEqual({ at: 9, ms: 61_400, calls: 4, out: 90, usd: 0.5, subs: 1, skills: [], breaks: 1 })
+  expect(recordOf(live, 61_400, 1.5, 9)).toEqual({ startedAt: 0, at: 9, ms: 61_400, calls: 4, out: 90, usd: 0.5, subs: 1, skills: [], breaks: 1 })
   expect(recordOf(live, 1000, null, 9).usd).toBeNull()
   expect(recordOf({ ...live, startUsd: null }, 1000, 2, 9).usd).toBeNull()
   let list: TurnRec[] = []

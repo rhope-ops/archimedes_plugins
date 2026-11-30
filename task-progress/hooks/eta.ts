@@ -34,6 +34,14 @@ export function pushRecord(records: readonly EtaRecord[], r: EtaRecord): EtaReco
   return [...records, r].slice(-KEEP)
 }
 
+// The list with the record of a turn: a continued turn (the same start) replaces its earlier record
+// instead of adding a second one.
+export function upsertRecord(records: readonly EtaRecord[], r: EtaRecord): EtaRecord[] {
+  const last = records[records.length - 1]
+  if (r.startedAt !== undefined && last?.startedAt === r.startedAt) return pushRecord(records.slice(0, -1), r)
+  return pushRecord(records, r)
+}
+
 // What the store gave back, kept to well-formed records (a hand-edited or older value never breaks the band).
 export function cleanRecords(raw: unknown): EtaRecord[] {
   if (!Array.isArray(raw)) return []
@@ -41,7 +49,7 @@ export function cleanRecords(raw: unknown): EtaRecord[] {
   for (const x of raw as Record<string, unknown>[]) {
     const g = x?.guess
     if (typeof x?.actual === 'number' && Number.isFinite(x.actual) && typeof x?.tasks === 'number' && (g === null || typeof g === 'number')) {
-      ok.push({ guess: g as number | null, actual: x.actual, tasks: x.tasks })
+      ok.push({ guess: g as number | null, actual: x.actual, tasks: x.tasks, ...(typeof x.startedAt === 'number' ? { startedAt: x.startedAt } : {}) })
     }
   }
   return ok.slice(-KEEP)

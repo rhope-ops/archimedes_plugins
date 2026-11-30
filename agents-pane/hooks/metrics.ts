@@ -77,45 +77,13 @@ export function isCacheBreak(u: { input_tokens?: unknown; cache_creation_input_t
   return n(u?.input_tokens) + n(u?.cache_creation_input_tokens) > BREAK_TOKENS
 }
 
-const ITEM = /^(\s*)([-*]|\d+[.)])\s+/
-// A heading line: a markdown heading, a line of bold text alone, or a bare MAJOR / MINOR / Checked line.
-const bare = (line: string) => line.replace(/[#*_:\s]+/g, ' ').trim().toLowerCase()
-function isHeading(line: string): boolean {
-  if (ITEM.test(line)) return false
-  if (/^\s*#{1,6}\s/.test(line) || /^\s*\*\*[^*]+\*\*:?\s*$/.test(line)) return true
-  const b = bare(line)
-  return b === 'major' || b === 'major findings' || b === 'minor' || b === 'minor findings' || b.startsWith('checked')
-}
-
-// The count for one level (MAJOR or MINOR) in a review's free text, or null when the text does not say.
-// Rules, in order: (a) "no MAJOR findings" or "MAJOR ... none" is 0; (b) under a heading of the level, the
-// top-level list items up to the next heading; (c) else the list items that begin with the word; (d) else unknown.
-export function levelCount(text: string, word: 'MAJOR' | 'MINOR'): number | null {
-  if (new RegExp(`\\bno ${word} findings?\\b`, 'i').test(text) || new RegExp(`\\b${word}[^\\n]{0,15}\\bnone\\b`, 'i').test(text)) return 0
-  const lines = text.split('\n')
-  const level = word.toLowerCase()
-  const at = lines.findIndex(l => !ITEM.test(l) && (bare(l) === level || bare(l) === `${level} findings`))
-  if (at >= 0) {
-    let n = 0
-    let indent: number | null = null
-    for (const l of lines.slice(at + 1)) {
-      if (isHeading(l)) break
-      const m = ITEM.exec(l)
-      if (m === null) continue
-      const ind = (m[1] ?? '').length
-      if (indent === null) indent = ind
-      if (ind <= indent) n++
-    }
-    return n
-  }
-  const inline = new RegExp(`^\\s*([-*]|\\d+[.)])\\s+(\\*\\*)?${word}\\b`)
-  const n = lines.filter(l => inline.test(l)).length
-  return n > 0 ? n : null
-}
-
-// A review's verdict from its final text; a level the text does not state is null (the verdict then stays hidden).
+// A review's verdict: only the last line `VERDICT: MAJOR <n> · MINOR <m>` of its final text (the separator may
+// also be | or , and the line may sit in backticks). No such line: both null, and the verdict stays hidden.
+const VERDICT = /^\s*`?VERDICT:\s*MAJOR\s+(\d+)\s*[·|,]\s*MINOR\s+(\d+)\s*`?\s*$/gm
 export function verdictOf(text: string): { major: number | null; minor: number | null } {
-  return { major: levelCount(text, 'MAJOR'), minor: levelCount(text, 'MINOR') }
+  const all = [...text.matchAll(VERDICT)]
+  const last = all[all.length - 1]
+  return last === undefined ? { major: null, minor: null } : { major: Number(last[1]), minor: Number(last[2]) }
 }
 
 export const verdictText = (v: { major: number; minor: number | null }) => `MAJOR ${v.major} · MINOR ${v.minor ?? '?'}`
@@ -180,6 +148,8 @@ export const NO_LANE: LaneInfo = { brief: '', type: '', major: null, minor: null
 // The record of a finished turn, from its live counts, its end clock and its cost.
 export function recordOf(live: LiveTurn, durationMs: number, endUsd: number | null, at: number): TurnRec {
   return {
+    // The moment the start /cost reading was taken.
+    startedAt: live.startedAt,
     at,
     ms: Math.max(0, Math.round(durationMs)),
     calls: live.calls,
@@ -206,7 +176,7 @@ export function cleanTurns(raw: unknown): TurnRec[] {
       const skills = Array.isArray(x.skills)
         ? (x.skills as Record<string, unknown>[]).filter(s => typeof s?.name === 'string' && ['tool', 'read', 'slice'].includes(String(s.method)))
         : []
-      ok.push({ ...(x as unknown as TurnRec), skills: skills as unknown as SkillLoad[] })
+      ok.push({ ...(x as unknown as TurnRec), startedAt: num(x.startedAt) ? (x.startedAt as number) : (x.at as number) - (x.ms as number), skills: skills as unknown as SkillLoad[] })
     }
   }
   return ok.slice(-KEEP_TURNS)

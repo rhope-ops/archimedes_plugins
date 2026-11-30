@@ -122,7 +122,7 @@ test('reviewer lane: brief, verdict, fix rounds, skills with method; MAJOR found
   await $.agent.spawn({ prompt: 'Review again', description: 'Review 2', subagentType: 'reviewer' } as never)
   await $.tool.call({ tool: 'Skill', skill: 'verify', agentId: 'w1' })
   await $.tool.call({ tool: 'Bash', command: 'sed -n 1,20p .claude/skills/deliver/SKILL.md', agentId: 'r1' })
-  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: '- MAJOR: guard gone\n- MINOR: typo\n- MINOR: name\nok', durationMs: 5, isAborted: false })
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: '- guard gone\n- typo\n- name\nVERDICT: MAJOR 1 · MINOR 2', durationMs: 5, isAborted: false })
   for (const surface of ['desktop', 'terminal'] as const) {
     const t = await texts($, surface)
     const all = t.join('\n')
@@ -148,7 +148,7 @@ test('a worker never gets a verdict or the MAJOR found state', async ($, on) => 
   env.list = [agent('w1', 'worker', 'completed', 0.1)]
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.agent.spawn({ prompt: 'Fix it', description: 'Fix', subagentType: 'worker' } as never)
-  await $.turn.complete({ turnId: 'w', agentId: 'w1', reason: 'answer', answer: '- MAJOR: x\nFixed the MAJOR finding from the review', durationMs: 5, isAborted: false })
+  await $.turn.complete({ turnId: 'w', agentId: 'w1', reason: 'answer', answer: 'Fixed the MAJOR finding from the review\nVERDICT: MAJOR 1 · MINOR 0', durationMs: 5, isAborted: false })
   const t = await texts($)
   expect(t).not.toContain('MAJOR found')
   expect(t.join('\n')).not.toContain('MAJOR 1')
@@ -157,7 +157,9 @@ test('a worker never gets a verdict or the MAJOR found state', async ($, on) => 
 
 test('the /cost record keeps its old keys and adds turns: started_at, ended_at, usd', async ($, on) => {
   const env = await engine($, on)
+  const before = Date.now()
   await $.turn.start({ text: 'go', turnId: 't1' })
+  const after = Date.now()
   await step($)
   env.sessionUsd = 1.5
   await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 60_000, isAborted: false })
@@ -168,6 +170,8 @@ test('the /cost record keeps its old keys and adds turns: started_at, ended_at, 
   expect(r.turns.length).toBe(1)
   expect(Object.keys(r.turns[0])).toEqual(['started_at', 'ended_at', 'usd'])
   expect(r.turns[0].usd).toBe(0.5)
-  expect(Date.parse(r.turns[0].ended_at) - Date.parse(r.turns[0].started_at)).toBe(60_000)
+  // started_at is the moment of the start /cost reading, not end minus the length.
+  expect(Date.parse(r.turns[0].started_at)).toBeGreaterThanOrEqual(before)
+  expect(Date.parse(r.turns[0].started_at)).toBeLessThanOrEqual(after)
   expect(r.turns[0].started_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/)
 })

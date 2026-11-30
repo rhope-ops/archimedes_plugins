@@ -72,7 +72,7 @@ export type SkillLoad = { name: string; method: 'tool' | 'read' | 'slice' }
 // One finished turn of the main conversation, kept between sessions (newest 200): its length, the model
 // replies of the main conversation and its subagents, the output tokens of those replies, the cost estimate
 // (null when Claude Code had none), the subagents spawned, the skills loaded and the cache breaks.
-export type TurnRec = { at: number; ms: number; calls: number; out: number; usd: number | null; subs: number; skills: SkillLoad[]; breaks: number }
+export type TurnRec = { startedAt: number; at: number; ms: number; calls: number; out: number; usd: number | null; subs: number; skills: SkillLoad[]; breaks: number }
 
 // The turn that runs now: the same counts, still adding up. `startUsd` is the session cost estimate at its start.
 export type LiveTurn = {

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { calibrate, cleanRecords, duration, estimate, guessOf, median, pushRecord } from '../hooks/eta'
+import { calibrate, cleanRecords, duration, estimate, guessOf, median, pushRecord, upsertRecord } from '../hooks/eta'
 import type { EtaRecord } from '../hooks/eta'
 
 test('no task done in this turn: no estimate', async () => {
@@ -84,4 +84,11 @@ test('records: newest 50 kept; bad stored values dropped', async () => {
   expect(list[49]?.actual).toBe(59)
   expect(cleanRecords('x')).toEqual([])
   expect(cleanRecords([{ guess: 5, actual: 9, tasks: 2 }, { actual: 'a' }, null])).toEqual([{ guess: 5, actual: 9, tasks: 2 }])
+})
+
+test('upsertRecord: the same start replaces the last record; a new start adds one', async () => {
+  const a = { guess: 10, actual: 5, tasks: 0, startedAt: 100 }
+  expect(upsertRecord([a], { ...a, actual: 9 })).toEqual([{ ...a, actual: 9 }])
+  expect(upsertRecord([a], { ...a, startedAt: 200 }).length).toBe(2)
+  expect(upsertRecord([{ guess: 1, actual: 1, tasks: 0 }], { ...a }).length).toBe(2)
 })
