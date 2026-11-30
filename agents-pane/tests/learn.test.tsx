@@ -109,7 +109,7 @@ test('history of earlier sessions loads from the store', async ($, on) => {
   on('store.get', (_: unknown, e: { key: string }) => ({ value: env.store.get(e.key) }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const all = (await texts($)).join('\n')
-  expect(all).toContain('stored · 20 turns')
+  expect(all).toContain('vs. your last 20 turns')
   expect(all).not.toContain('seed')
 })
 
@@ -129,16 +129,17 @@ test('reviewer lane: brief, verdict, fix rounds, skills with method; MAJOR found
     expect(all).toContain('Build the thing / second line')
     expect(all).not.toContain('third line')
     expect(t).toContain('MAJOR 1 · MINOR 2')
-    expect(t).toContain('MAJOR found')
-    expect(all).toContain('verify (tool)')
-    expect(all).toContain('deliver (slice)')
+    // One badge carries the MAJOR; there is no separate state word.
+    expect(t).not.toContain('MAJOR found')
+    expect(all).toContain('verify · tool')
+    expect(all).toContain('deliver · slice')
     expect(all).toContain('Fix rounds 1')
   }
   // The slice is amber.
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const slices = await ui.findAll({ type: 'Text', text: /deliver \(slice\)/ })
+  const slices = await ui.findAll({ type: 'Text', text: /deliver · slice/ })
   expect(slices.map((t: { props?: { color?: string } }) => t.props?.color)).toContain('warning')
-  const tools = await ui.findAll({ type: 'Text', text: /verify \(tool\)/ })
+  const tools = await ui.findAll({ type: 'Text', text: /verify · tool/ })
   expect(tools.map((t: { props?: { color?: string } }) => t.props?.color)).not.toContain('warning')
   await ui.unmount()
 })
@@ -152,7 +153,6 @@ test('a worker never gets a verdict or the MAJOR found state', async ($, on) => 
   const t = await texts($)
   expect(t).not.toContain('MAJOR found')
   expect(t.join('\n')).not.toContain('MAJOR 1')
-  expect(t).toContain('done')
 })
 
 test('the /cost record keeps its old keys and adds turns: started_at, ended_at, usd', async ($, on) => {
@@ -185,14 +185,12 @@ test('a reviewer with MAJOR 0 is done; a reviewer with no VERDICT line shows no 
   for (const surface of ['desktop', 'terminal'] as const) {
     const t = await texts($, surface)
     expect(t).toContain('MAJOR 0 · MINOR 3')
-    expect(t).toContain('done')
     expect(t).not.toContain('MAJOR found')
   }
   // A second turn: the same lane ends with no VERDICT line.
   await $.turn.complete({ turnId: 'r2', agentId: 'r1', reason: 'answer', answer: '**MAJOR**\n1. a\n2. b\nMAJOR MAJOR', durationMs: 5, isAborted: false })
   const t = await texts($)
   expect(t.join('\n')).not.toContain('MINOR')
-  expect(t).toContain('done')
   expect(t).not.toContain('MAJOR found')
 })
 
@@ -230,7 +228,9 @@ test('the files card: closed shows totals; open lists only changed files; a row 
   expect(t).toContain('  ▾')
   expect(await ui.find({ key: 'cb-/repo/README.md' })).toBeUndefined()
   // The lane shows its file count.
-  expect(t).toContain('1 file')
+  // The lane toggles count the files each agent changed.
+  expect(t).toContain('1 file ▸')
+  expect(t).toContain('2 files ▸')
   await ui.press({ key: 'fh' })
   await ui.unmount()
   ;({ ui, t } = await words())
@@ -256,5 +256,107 @@ test('the files card: closed shows totals; open lists only changed files; a row 
   const colors = (await ui.findAll({ type: 'Text' })).map((x: { props?: { color?: string } }) => x.props?.color)
   expect(colors).toContain('#2ea865')
   expect(colors).toContain('#e05252')
+  await ui.unmount()
+})
+
+test('section order: this turn, agents, files, session, turn history', async ($, on) => {
+  on('fs.read', () => ({ value: 'a\n' }))
+  const env = await engine($, on, '/repo')
+  env.list = [agent('w1', 'worker', 'completed', 0.1)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.md', old_string: 'a', new_string: 'b' } as never)
+  const t = (await texts($)).join('\n')
+  const at = (s: string) => t.indexOf(s)
+  expect(at('THIS TURN')).toBeGreaterThanOrEqual(0)
+  expect(at('THIS TURN')).toBeLessThan(at('AGENTS'))
+  expect(at('AGENTS')).toBeLessThan(at('1 file changed'))
+  expect(at('1 file changed')).toBeLessThan(at('SESSION'))
+  expect(at('SESSION')).toBeLessThan(at('TURNS · this session'))
+  // The terminal keeps the same order.
+  const term = (await texts($, 'terminal')).join('\n')
+  expect(term.indexOf('THIS TURN')).toBeLessThan(term.indexOf('AGENTS'))
+  expect(term.indexOf('SESSION')).toBeLessThan(term.indexOf('TURNS · this session'))
+})
+
+test('this turn: normal / above p90 pills; seed cost is n/a with no pill; no session column', async ($, on) => {
+  const env = await engine($, on)
+  env.stepUsage = usage(10, 38_001)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await step($)
+  const t = await texts($)
+  expect(t).toContain('above p90')
+  expect(t).toContain('normal')
+  expect(t.filter(x => x === 'normal' || x === 'above p90').length).toBe(2)
+  expect(t).toContain('seed (week of 2026-11-23)')
+  expect(t).not.toContain('session')
+  // The cost row: no source for a median or p90 in the seed, so no pill.
+  expect(t.filter(x => x === 'n/a').length).toBeGreaterThanOrEqual(2)
+})
+
+test('empty state: files only read give no files card; the terminal card is one totals line', async ($, on) => {
+  on('fs.read', () => ({ value: 'a\nb\n' }))
+  const env = await engine($, on, '/repo')
+  env.list = []
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'Read', file_path: '/repo/only-read.md' })
+  expect((await texts($)).join('\n')).not.toContain('changed')
+  expect((await texts($, 'terminal')).join('\n')).not.toContain('changed')
+  // The main lane counts changed files only: the read file is not counted.
+  expect(await texts($)).toContain('0 files ▸')
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/changed.md', old_string: 'a', new_string: 'c' } as never)
+  expect(await texts($)).toContain('1 file ▸')
+  // Terminal: only the totals line; no rows, no buttons.
+  const term = await texts($, 'terminal')
+  expect(term).toContain('1 file changed +1 −1')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.findAll({ type: 'Button' })).toEqual([])
+  await ui.unmount()
+})
+
+test('toggles keep their state: token detail, lane files; the card label is neutral', async ($, on) => {
+  on('fs.read', () => ({ value: 'a\n' }))
+  const env = await engine($, on, '/repo')
+  env.list = [agent('w1', 'worker', 'completed', 0.1)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Fix', description: 'Fix', subagentType: 'worker' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.md', old_string: 'a', new_string: 'b', agentId: 'w1' } as never)
+  let t = await texts($)
+  expect(t).toContain('Token detail ▸')
+  expect(t).not.toContain('  input · output')
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tokbtn' })
+  await ui.press({ key: 'lf-w1' })
+  await ui.press({ key: 'fh' })
+  await ui.unmount()
+  t = await texts($)
+  expect(t).toContain('Token detail ▾')
+  expect(t).toContain('  input · output')
+  expect(t).toContain('1 file ▾')
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // The file-type label is dim, not a role color.
+  const label = await ui.find({ type: 'Text', text: 'MD ' })
+  expect(label?.props?.dimColor).toBe(true)
+  expect(label?.props?.color).toBeUndefined()
+  await ui.unmount()
+})
+
+test('verdict badge: red for MAJOR above 0, neutral for 0; fix rounds only with more than 1 reviewer', async ($, on) => {
+  const env = await engine($, on)
+  env.list = [agent('r1', 'reviewer', 'completed', 0.2)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Review', description: 'Review', subagentType: 'reviewer' } as never)
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: 'VERDICT: MAJOR 2 · MINOR 0', durationMs: 5, isAborted: false })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const badge = await ui.find({ type: 'Text', text: 'MAJOR 2 · MINOR 0' })
+  expect(badge?.props?.color).toBe('error')
+  expect(await ui.find({ type: 'Text', text: /Fix rounds/ })).toBeUndefined()
+  await ui.unmount()
+  await $.agent.spawn({ prompt: 'Review again', description: 'Review 2', subagentType: 'reviewer' } as never)
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: 'VERDICT: MAJOR 0 · MINOR 1', durationMs: 5, isAborted: false })
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const calm = await ui.find({ type: 'Text', text: 'MAJOR 0 · MINOR 1' })
+  expect(calm?.props?.color).toBeUndefined()
+  expect(calm?.props?.dimColor).toBe(true)
+  expect(await ui.find({ type: 'Text', text: 'Fix rounds 1' })).toBeDefined()
   await ui.unmount()
 })

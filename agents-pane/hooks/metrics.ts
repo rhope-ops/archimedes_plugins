@@ -102,15 +102,6 @@ export function briefOf(prompt: string): string {
   return text.length > BRIEF_CHARS ? `${text.slice(0, BRIEF_CHARS - 1)}…` : text
 }
 
-// What a lane shows as its result: 'MAJOR found' when its review found a MAJOR, else running / done / failed
-// from its status (a stopped agent counts as failed).
-export type ResultState = 'running' | 'done' | 'failed' | 'MAJOR found'
-export function resultState(status: string, major: number | null): ResultState {
-  if (['running', 'waiting', 'pending'].includes(status)) return 'running'
-  if (status === 'failed' || status === 'killed') return 'failed'
-  return major !== null && major > 0 ? 'MAJOR found' : 'done'
-}
-
 // How a skill was loaded: the Skill tool ('tool'), a Read of its SKILL.md ('read'), or a shell command that
 // shows part of it with grep, sed, head, tail, cat or awk ('slice'). Null when the call loads no skill.
 export function skillLoad(tool: string, args: Record<string, unknown>): SkillLoad | null {

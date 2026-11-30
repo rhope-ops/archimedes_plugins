@@ -3,9 +3,9 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metrics, SkillLoad } from '../types'
 import { diff, lineOf } from './diff'
-import { COMMIT, DIFF, MODEL_HEX, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, familyOf, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
+import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
-import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, resultState, skillLoad, verdictOf, verdictText } from './metrics'
+import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
 
 const PANE = 'agents-pane'
@@ -31,6 +31,9 @@ const hiddenRoles = atom({ plugin: 'agents-pane', key: 'hiddenRoles' } as const,
 const openFile = atom({ plugin: 'agents-pane', key: 'openFile' } as const, '')
 // The session-wide files card: open or closed (closed at first), and the path whose diff is open in it.
 const filesOpen = atom({ plugin: 'agents-pane', key: 'filesOpen' } as const, false)
+// The "Token detail" toggle of the session block, and the lanes whose file rows are open.
+const tokenOpen = atom({ plugin: 'agents-pane', key: 'tokenOpen' } as const, false)
+const laneFilesOpen = atom({ plugin: 'agents-pane', key: 'laneFilesOpen' } as const, [])
 const cardFile = atom({ plugin: 'agents-pane', key: 'cardFile' } as const, '')
 // The learning view: this session's turns, the turn that runs now and each lane's extra data (brief, review
 // verdict, skills). Change the tag when Metrics' fields change.
@@ -404,53 +407,19 @@ export const register: Register = on => {
     const cardKey = await read($, cardFile)
     const met = await read($, metrics)
     const stored = await read($, history)
+    const isTokOpen = await read($, tokenOpen)
+    const openLanes = new Set(await read($, laneFilesOpen))
 
-    // The whole session: the main conversation beside the subagents. The main cost is the session's /cost
-    // total less the subagents', so it also holds mods' own model calls.
+    // ---- Numbers used by several sections. ----
+    // The main cost is the session's /cost total less the subagents', so it also holds mods' own model calls.
     const subUsd = all.reduce((n, a) => n + (a.usd ?? 0), 0)
     const subTokens = all.reduce((n, a) => n + splitTotal(a.tokens), 0)
     const mainTokens = splitTotal(l.main)
     const mainUsd = l.sessionUsd === null ? undefined : Math.max(0, l.sessionUsd - subUsd)
-    const row = (key: string, label: string, tok: string, cost: string, strong = false) => (
-      <Box key={key} flexDirection="row" flexWrap="nowrap" columnGap={2}>
-        <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text wrap="end" maxLines={1} {...(strong ? { weight: 'semibold' } : { dimColor: true })}>
-            {label}
-          </Text>
-        </Box>
-        <Text tabular dimColor wrap="clip">
-          {tok}
-        </Text>
-        <Text tabular wrap="clip" {...(strong ? { weight: 'semibold' } : {})}>
-          {cost}
-        </Text>
-      </Box>
-    )
-    // The plan's limits, as /usage shows them (whole account): "Plan limits: 5h 12% · 7d 41%". Rounded down,
-    // so 99.5% never shows as 100% before the window is used up.
+    // The plan's limits, as /usage shows them (whole account). Rounded down, so 99.5% never shows as 100%.
     const WINDOW: Record<string, string> = { five_hour: '5h', seven_day: '7d', spend_limit: 'spend' }
     const limitsLine =
       l.limits.length === 0 ? '' : `Plan limits: ${l.limits.map(x => `${WINDOW[x.kind] ?? x.kind} ${Math.floor(x.percentUsed)}%`).join(' · ')}`
-    const sessionBlock = (
-      <Box key="session" flexDirection="column" paddingX={1}>
-        <Text dimColor size="caption" weight="semibold">
-          SESSION
-        </Text>
-        {row('main', `Main conversation · ${l.mainTurns} turn${l.mainTurns === 1 ? '' : 's'}`, `${tokensText(mainTokens)} tok`, usdText(mainUsd))}
-        {row('sub', `Subagents · ${all.length}`, `${tokensText(subTokens)} tok`, usdText(all.length > 0 ? subUsd : 0))}
-        {row('total', 'Session total', `${tokensText(mainTokens + subTokens)} tok`, usdText(l.sessionUsd ?? undefined), true)}
-        <Text dimColor size="caption" wrap="end" maxLines={1}>
-          total = the /cost estimate
-        </Text>
-        {limitsLine !== '' && (
-          <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
-            {limitsLine}
-          </Text>
-        )}
-      </Box>
-    )
-
-    // ---- Baseline: this turn and this session next to the median and p90 of the stored turns. ----
     const base = baselineOf(stored)
     const liveT = met.live
     const usdNow = (start: number | null) => (start === null || l.sessionUsd === null ? null : Math.max(0, l.sessionUsd - start))
@@ -459,14 +428,10 @@ export const register: Register = on => {
       : met.turns.length > 0
         ? { ...(met.turns[met.turns.length - 1] as Metrics['turns'][number]) }
         : null
-    const sumUsd = [...met.turns.map(t => t.usd), ...(liveT ? [usdNow(liveT.startUsd)] : [])]
-    const session = {
-      calls: met.turns.reduce((n, t) => n + t.calls, 0) + (liveT?.calls ?? 0),
-      out: met.turns.reduce((n, t) => n + t.out, 0) + (liveT?.out ?? 0),
-      // A session cost only when every turn has one.
-      usd: sumUsd.length > 0 && sumUsd.every(x => x !== null) ? sumUsd.reduce<number>((n, x) => n + (x ?? 0), 0) : null,
-    }
     const usdCell = (x: number | null) => (x === null ? 'n/a' : usdText(x))
+    const dash = (x: number | null | undefined, f: (n: number) => string) => (x === null || x === undefined ? '–' : f(x))
+
+    // ---- 1. THIS TURN: each number next to the median and p90 of your stored turns, with one status word. ----
     const cell = (key: string, text: string, props: Record<string, string | boolean> = {}) => (
       <Box key={key} width={8} flexShrink={0} justifyContent="flex-end">
         <Text tabular wrap="clip" {...props}>
@@ -474,36 +439,53 @@ export const register: Register = on => {
         </Text>
       </Box>
     )
-    const baseRow = (key: string, label: string, turn: string, sess: string, med: string, p90: string, flag: boolean) => (
+    // The status word: "normal" in the ok color, "above p90" in amber; none when there is no p90 or no number.
+    const statusCell = (isOver: boolean | null) => (
+      <Box key="st" width={11} flexShrink={0} justifyContent="flex-end">
+        {isOver === null ? null : isOver ? (
+          <Text size="caption" color={AMBER} {...(isTerminal ? {} : { backgroundColor: '#e0a03022' })} wrap="clip">
+            above p90
+          </Text>
+        ) : (
+          <Text size="caption" color={DIFF.addFg} {...(isTerminal ? {} : { backgroundColor: DIFF.addBg })} wrap="clip">
+            normal
+          </Text>
+        )}
+      </Box>
+    )
+    const turnRow = (key: string, label: string, now: string, med: string, p90: string, isOver: boolean | null) => (
       <Box key={key} flexDirection="row" flexWrap="nowrap">
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
           <Text dimColor size="footnote" wrap="end" maxLines={1}>
             {label}
           </Text>
         </Box>
-        {cell('t', turn, flag ? { color: AMBER, weight: 'semibold' } : { weight: 'semibold' })}
-        {cell('s', sess)}
+        {cell('n', now, isOver === true ? { color: AMBER, weight: 'semibold' } : { weight: 'semibold' })}
         {cell('m', med, { dimColor: true })}
         {cell('p', p90, { dimColor: true })}
+        {statusCell(isOver)}
       </Box>
     )
-    const dash = (x: number | null | undefined, f: (n: number) => string) => (x === null || x === undefined ? '–' : f(x))
-    const baselineBlock = (
-      <Box key="baseline" flexDirection="column" paddingX={1}>
-        <Text dimColor size="caption" weight="semibold" wrap="end" maxLines={1}>
-          BASELINE · {base.label}
-        </Text>
-        {baseRow('h', '', 'turn', 'session', 'median', 'p90', false)}
-        {baseRow('calls', 'API calls', dash(thisTurn?.calls, num), num(session.calls), num(base.calls.median), num(base.calls.p90), thisTurn !== null && base.calls.p90 !== null && thisTurn.calls > base.calls.p90)}
-        {baseRow('out', 'output tokens', dash(thisTurn?.out, tokensText), tokensText(session.out), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), thisTurn !== null && base.out.p90 !== null && thisTurn.out > base.out.p90)}
-        {baseRow('usd', 'cost (est.)', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(session.usd), usdCell(base.usd.median), usdCell(base.usd.p90), false)}
-        <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
-          Fix rounds {thisTurn?.fix ?? 0} · session = sum of turns
-        </Text>
+    const overOf = (v: number | null | undefined, p90: number | null) => (v === null || v === undefined || p90 === null ? null : v > p90)
+    const sub = base.source === 'seed' ? base.label : `vs. your last ${base.turns} turns`
+    const thisTurnBlock = (
+      <Box key="this-turn" flexDirection="column" paddingX={1}>
+        <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
+          <Text dimColor size="caption" weight="semibold" wrap="clip">
+            THIS TURN
+          </Text>
+          <Text dimColor size="caption" wrap="end" maxLines={1}>
+            {sub}
+          </Text>
+        </Box>
+        {turnRow('h', '', 'now', 'median', 'p90', null)}
+        {turnRow('calls', 'API calls', dash(thisTurn?.calls, num), num(base.calls.median), num(base.calls.p90), overOf(thisTurn?.calls, base.calls.p90))}
+        {turnRow('out', 'output tokens', dash(thisTurn?.out, tokensText), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), overOf(thisTurn?.out, base.out.p90))}
+        {turnRow('usd', 'cost', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(base.usd.median), usdCell(base.usd.p90), overOf(thisTurn?.usd, base.usd.p90))}
       </Box>
     )
 
-    // ---- Turn history: one row per turn of this session; amber over p90 in calls or output tokens. ----
+    // ---- 5. TURN HISTORY: one row per turn of this session; amber over p90 in calls or output tokens. ----
     const histRows = [
       ...met.turns.map(t => ({ key: `n${t.n}`, n: String(t.n), ms: t.ms, calls: t.calls, out: t.out, usd: t.usd, breaks: t.breaks })),
       ...(liveT ? [{ key: 'live', n: `${met.turns.length + 1}●`, ms: Math.max(0, now - liveT.startedAt), calls: liveT.calls, out: liveT.out, usd: usdNow(liveT.startUsd), breaks: liveT.breaks }] : []),
@@ -545,21 +527,49 @@ export const register: Register = on => {
         })}
       </Box>
     )
-    const learn = [baselineBlock, historyBlock]
 
-    // ---- Lane extras: the brief, a review's verdict and the skills a lane loaded. ----
-    const skillsRow = (key: string, list: readonly SkillLoad[]) =>
-      list.length === 0 ? null : (
-        <Text key={key} size="footnote" wrap="wrap">
-          <Text dimColor>skills </Text>
-          {list.map((x, i) => (
-            <Text key={`${x.name}-${x.method}`} {...(x.method === 'slice' ? { color: AMBER } : { dimColor: false })}>
-              {i > 0 ? ' · ' : ''}
-              {x.name} ({x.method})
+    // ---- Lane parts: the verdict badge, fix rounds, and the skill chips. ----
+    const AMBER_BG = '#e0a03022'
+    const badgesOf = (key: string, id: string, type: string) => {
+      const info = met.lanes[id]
+      const isReviewer = roleOf(type) === 'reviewer'
+      const parts: JSX.Element[] = []
+      // A verdict only for a reviewer, and only when its VERDICT line was read.
+      if (isReviewer && info !== undefined && info.major !== null) {
+        const text = verdictText({ major: info.major, minor: info.minor })
+        parts.push(
+          info.major > 0 ? (
+            <Text key="verdict" size="footnote" weight="bold" tabular color="error" {...(isTerminal ? {} : { backgroundColor: DIFF.delBg })}>
+              {text}
             </Text>
-          ))}
-        </Text>
+          ) : (
+            <Text key="verdict" size="footnote" tabular dimColor>
+              {text}
+            </Text>
+          ),
+        )
+      }
+      // Fix rounds: on a reviewer lane, when more than 1 reviewer ran in the turn.
+      if (isReviewer && thisTurn !== null && thisTurn.fix > 0) {
+        parts.push(
+          <Text key="fix" size="footnote" tabular dimColor>
+            Fix rounds {thisTurn.fix}
+          </Text>,
+        )
+      }
+      for (const x of info?.skills ?? []) {
+        parts.push(
+          <Text key={`${x.name}-${x.method}`} size="footnote" {...(x.method === 'slice' ? { color: AMBER, ...(isTerminal ? {} : { backgroundColor: AMBER_BG }) } : { dimColor: true })}>
+            {x.name} · {x.method}
+          </Text>,
+        )
+      }
+      return parts.length === 0 ? null : (
+        <Box key={key} flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={0}>
+          {parts}
+        </Box>
       )
+    }
 
     // ---- Files: one row per file in each agent's lane; a press opens its diff under it. ----
     const GLYPH = { read: '○', changed: '●', committed: '✔' } as const
@@ -665,7 +675,26 @@ export const register: Register = on => {
         )
       })
 
-    // ---- The files card: every file changed in this session, closed at first; a row opens its diff. ----
+    // A lane's file rows are behind "N files ▸" (state kept per lane); the terminal has no buttons and shows them.
+    // N counts the files the agent changed or committed, never the ones it only read.
+    const changedCount = (agent: string) => filesOf(agent).filter(f => (f.by[agent]?.state ?? 'read') !== 'read').length
+    const fileWord = (n: number) => `${n} file${n === 1 ? '' : 's'}`
+    const laneFiles = (id: string, color: string) => {
+      const n = changedCount(id)
+      if (filesOf(id).length === 0) return n === 0 ? null : null
+      if (isTerminal) return fileRows(id, color)
+      const isOpenLane = openLanes.has(id)
+      return (
+        <Box key={`lanefiles-${id}`} flexDirection="column">
+          <Button key={`lf-${id}`} label={`${fileWord(n)} ${isOpenLane ? '▾' : '▸'}`} onPress={() => update($, laneFilesOpen, list => (list.includes(id) ? list.filter(x => x !== id) : [...list, id]))}>
+            <Text dimColor size="footnote">{`${fileWord(n)} ${isOpenLane ? '▾' : '▸'}`}</Text>
+          </Button>
+          {isOpenLane && fileRows(id, color)}
+        </Box>
+      )
+    }
+
+    // ---- 3. FILES: the files card: every file changed in this session, closed at first; a row opens its diff. ----
     const changed = fileList.filter(f => f.state !== 'read').sort((x, y) => y.at - x.at)
     const sumAdd = changed.reduce((n, f) => n + f.add, 0)
     const sumDel = changed.reduce((n, f) => n + f.del, 0)
@@ -694,7 +723,7 @@ export const register: Register = on => {
               return (
                 <Box key={`c-${f.path}`} flexDirection="column">
                   <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
-                    <Text size="caption" weight="bold" color={roleColor('worker')}>{`${fileKind(f.path)} `}</Text>
+                    <Text size="caption" weight="bold" dimColor>{`${fileKind(f.path)} `}</Text>
                     <Text wrap="clip">{name}</Text>
                     <Text dimColor size="footnote" wrap="clip">{` ${elideLeft(dir, 24)}`}</Text>
                     <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
@@ -726,12 +755,26 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- The main conversation's lane: its files. ----
-    const mainFiles = fileRows('main', roleColor('main'))
+    // ---- 2. AGENTS: a lane per agent. Line 1: status, role, title, cost. Line 2: model, time, tokens. Line 3: brief.
+    //      Line 4: verdict badge and skill chips. Then the files toggle. ----
+    const sp = (t: AgentSnap['tokens']) => (
+      <Text key="tok" size="footnote" tabular wrap="end" maxLines={1}>
+        <Text weight="semibold">{tokensText(t.input + t.output + t.cacheRead + t.cacheWrite)} tok</Text>
+        <Text dimColor> · in </Text>
+        {tokensText(t.input)}
+        <Text dimColor> · out </Text>
+        {tokensText(t.output)}
+        <Text dimColor> · cache read </Text>
+        {tokensText(t.cacheRead)}
+        <Text dimColor> · write </Text>
+        {tokensText(t.cacheWrite)}
+      </Text>
+    )
     const mainLane = hidden.has('main') ? null : (
-      <Box key="lane-main" flexDirection="column" borderStyle="round" borderColor={roleColor('main')} paddingX={1}>
+      <Box key="lane-main" flexDirection="column" borderStyle="round" borderDimColor paddingX={1}>
         <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
-          <Text color={roleColor('main')} size="caption" weight="bold">
+          <Text color={liveT ? 'suggestion' : 'success'}>{liveT ? '●' : '✓'}</Text>
+          <Text color={roleColor('main')} size="caption" weight="bold" wrap="clip">
             MAIN
           </Text>
           <Box flexGrow={1} flexShrink={1} minWidth={0}>
@@ -739,14 +782,19 @@ export const register: Register = on => {
               Main conversation
             </Text>
           </Box>
-          <Text dimColor size="footnote" tabular wrap="clip">
-            {filesOf('main').length} files
+          <Text weight="semibold" tabular wrap="clip">
+            {usdText(mainUsd)}
           </Text>
         </Box>
-        {skillsRow('skills-main', met.lanes.main?.skills ?? [])}
-        {mainFiles.length > 0 ? (
-          mainFiles
-        ) : (
+        {isTerminal && (
+          <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
+            {fileWord(changedCount('main'))}
+          </Text>
+        )}
+        {(isTerminal || isTokOpen) && sp(l.main)}
+        {badgesOf('badges-main', 'main', 'main')}
+        {laneFiles('main', roleColor('main'))}
+        {filesOf('main').length === 0 && (
           <Text dimColor size="footnote">
             No files yet.
           </Text>
@@ -754,41 +802,76 @@ export const register: Register = on => {
       </Box>
     )
 
-    if (all.length === 0) {
+    const card = (a: AgentSnap) => {
+      if (hidden.has(roleOf(a.type))) return null
+      const st = STATUS[a.status] ?? { icon: '·', color: 'inactive', word: a.status }
+      const isLive = LIVE.includes(a.status)
+      const color = colorOf(a.type)
+      const t = a.tokens
+      const total = t.input + t.output + t.cacheRead + t.cacheWrite
+      const label = (a.label.split('\n')[0] ?? '').trim()
+      const info = met.lanes[a.id]
       return (
-        <Box flexDirection="column" paddingY={1} rowGap={1}>
-          {learn}
-          {filesCard}
-          {sessionBlock}
-          {chips}
-          {mainLane}
-          <Box flexDirection="column" paddingX={1} rowGap={1}>
-            <Text weight="semibold">No subagents yet</Text>
-            <Text dimColor size="footnote" wrap="wrap">
-              Each subagent shows here as a lane in its role color, with its task, tokens, cost (the same estimate as
-              /cost) and the files it reads and changes. Press a file to see its diff.
+        <Box key={a.id} flexDirection="column" borderStyle="round" borderDimColor={!isLive} paddingX={1}>
+          <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
+            <Text color={st.color}>{st.icon}</Text>
+            <Text color={color} size="caption" weight="bold" wrap="clip">
+              {roleOf(a.type).toUpperCase()}
+            </Text>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text weight="semibold" wrap="end" maxLines={1}>
+                {a.description}
+              </Text>
+            </Box>
+            <Text weight="semibold" tabular wrap="clip">
+              {usdText(a.usd ?? undefined)}
             </Text>
           </Box>
+          <Box key="meta" flexDirection="row" flexWrap="nowrap" columnGap={1}>
+            {/* What gives way on a narrow card: the type first; the model, the time and the tokens stay whole. */}
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              {typeLabel(a.type) !== '' && (
+                <Text dimColor size="footnote" wrap="end" maxLines={1}>
+                  {typeLabel(a.type)}
+                </Text>
+              )}
+            </Box>
+            <Text dimColor size="footnote" tabular wrap="clip">
+              {shortModel(a.model)} · {since(runMs(a, now))} · {tokensText(total)} tok
+            </Text>
+          </Box>
+          {/* One Text, so a narrow card ends the row with … instead of cutting a number. */}
+          {(isTerminal || isTokOpen) && sp(t)}
+          {info !== undefined && info.brief !== '' && (
+            <Text key="brief" dimColor size="footnote" wrap="end" maxLines={2}>
+              {info.brief}
+            </Text>
+          )}
+          {isLive && label !== '' && label !== a.description && (
+            <Text italic dimColor size="footnote" wrap="end" maxLines={1}>
+              {label}
+            </Text>
+          )}
+          {badgesOf(`badges-${a.id}`, a.id, a.type)}
+          {isTerminal && (
+            <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
+              {fileWord(changedCount(a.id))}
+            </Text>
+          )}
+          {laneFiles(a.id, color)}
         </Box>
       )
     }
 
-    // Session totals over every agent, finished ones too.
-    const sum = (f: (a: AgentSnap) => number) => all.reduce((n, a) => n + f(a), 0)
-    const tok = {
-      input: sum(a => a.tokens.input),
-      output: sum(a => a.tokens.output),
-      cacheRead: sum(a => a.tokens.cacheRead),
-      cacheWrite: sum(a => a.tokens.cacheWrite),
-    }
-    const tokens = tok.input + tok.output + tok.cacheRead + tok.cacheWrite
-    const usd = sum(a => a.usd ?? 0)
-    const hasCost = all.some(a => a.usd !== null)
-    const isPartial = all.some(a => a.usd === null)
-    const totalText = hasCost ? `${usdText(usd)}${isPartial ? '+' : ''}` : usdText(undefined)
-    const agentMs = sum(a => runMs(a, now))
-    const firstStart = Math.min(...all.map(a => a.startTime))
-    const lastEnd = Math.max(...all.map(a => a.endTime ?? now))
+    const section = (title: string) => (
+      <Box paddingX={1}>
+        <Text dimColor size="caption" weight="semibold">
+          {title}
+        </Text>
+      </Box>
+    )
+    const live = all.filter(a => LIVE.includes(a.status)).sort((x, y) => y.startTime - x.startTime)
+    const done = all.filter(a => !LIVE.includes(a.status)).sort((x, y) => (y.endTime ?? now) - (x.endTime ?? now))
     const count = (s: string) => all.filter(a => a.status === s).length
     const statusLine = [
       ...(count('running') ? [`${count('running')} running`] : []),
@@ -797,7 +880,52 @@ export const register: Register = on => {
       ...(count('failed') ? [`${count('failed')} failed`] : []),
       ...(count('killed') + count('idle') ? [`${count('killed') + count('idle')} stopped`] : []),
     ].join(' · ')
+    const agentsBlock = (
+      <Box key="agents" flexDirection="column" rowGap={1}>
+        <Box flexDirection="row" flexWrap="nowrap" columnGap={1} paddingX={1}>
+          <Text dimColor size="caption" weight="semibold" wrap="clip">
+            AGENTS
+          </Text>
+          {all.length > 0 && (
+            <Text dimColor size="caption" tabular wrap="end" maxLines={1}>
+              {statusLine}
+            </Text>
+          )}
+        </Box>
+        {chips}
+        {mainLane}
+        {live.length > 0 && section(`ACTIVE · ${live.length}`)}
+        {live.map(card)}
+        {done.length > 0 && section(`FINISHED · ${done.length}`)}
+        {done.map(card)}
+        {all.length === 0 && (
+          <Box flexDirection="column" paddingX={1} rowGap={1}>
+            <Text weight="semibold">No subagents yet</Text>
+            <Text dimColor size="footnote" wrap="wrap">
+              Each subagent shows here as a lane in its role color, with its task, tokens, cost (the same estimate as
+              /cost) and the files it reads and changes. Press a file to see its diff.
+            </Text>
+          </Box>
+        )}
+      </Box>
+    )
 
+    // ---- 4. SESSION: one total (the /cost estimate), its split, the cost-share bar, one footnote line. ----
+    const sum = (f: (a: AgentSnap) => number) => all.reduce((n, a) => n + f(a), 0)
+    const tok = {
+      input: l.main.input + sum(a => a.tokens.input),
+      output: l.main.output + sum(a => a.tokens.output),
+      cacheRead: l.main.cacheRead + sum(a => a.tokens.cacheRead),
+      cacheWrite: l.main.cacheWrite + sum(a => a.tokens.cacheWrite),
+    }
+    const tokens = tok.input + tok.output + tok.cacheRead + tok.cacheWrite
+    const usd = sum(a => a.usd ?? 0)
+    const hasCost = all.some(a => a.usd !== null)
+    const isPartial = all.some(a => a.usd === null)
+    const totalText = hasCost ? `${usdText(usd)}${isPartial ? '+' : ''}` : usdText(undefined)
+    const agentMs = sum(a => runMs(a, now))
+    const firstStart = all.length > 0 ? Math.min(...all.map(a => a.startTime)) : now
+    const lastEnd = all.length > 0 ? Math.max(...all.map(a => a.endTime ?? now)) : now
     // By type, in the fixed color order.
     const byType = l.types
       .map(type => {
@@ -813,195 +941,134 @@ export const register: Register = on => {
       })
       .filter(g => g.n > 0)
     // The share bar splits by cost; by tokens before any cost exists.
-    const shareOf = (g: (typeof byType)[number]) => (hasCost && usd > 0 ? g.usd / usd : tokens > 0 ? g.tokens / tokens : g.n / all.length)
+    const shareOf = (g: (typeof byType)[number]) => (hasCost && usd > 0 ? g.usd / usd : subTokens > 0 ? g.tokens / subTokens : g.n / all.length)
     const RUN = 300
-
-    const stat = (label: string, value: string, key: string, strong = false) => (
+    const sessRow = (key: string, label: string | ReturnType<typeof Text>, tokText: string, cost: string, strong = false) => (
+      <Box key={key} flexDirection="row" flexWrap="nowrap" columnGap={2}>
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          {typeof label === 'string' ? (
+            <Text wrap="end" maxLines={1} {...(strong ? { weight: 'semibold' } : { dimColor: true })}>
+              {label}
+            </Text>
+          ) : (
+            label
+          )}
+        </Box>
+        <Text tabular dimColor wrap="clip">
+          {tokText}
+        </Text>
+        <Text tabular wrap="clip" {...(strong ? { weight: 'semibold' } : {})}>
+          {cost}
+        </Text>
+      </Box>
+    )
+    const stat = (label: string, value: string, key: string) => (
       <Box key={key} flexDirection="row" flexWrap="nowrap" justifyContent="space-between" columnGap={2}>
         <Text dimColor size="footnote" wrap="clip">
           {label}
         </Text>
-        <Text tabular wrap="end" maxLines={1} {...(strong ? { weight: 'semibold' } : {})}>
+        <Text tabular wrap="end" maxLines={1}>
           {value}
         </Text>
       </Box>
     )
-
-    const section = (title: string) => (
-      <Box paddingX={1}>
-        <Text dimColor size="caption" weight="semibold">
-          {title}
-        </Text>
-      </Box>
-    )
-
-    const card = (a: AgentSnap) => {
-      if (hidden.has(roleOf(a.type))) return null
-      const st = STATUS[a.status] ?? { icon: '·', color: 'inactive', word: a.status }
-      const isLive = LIVE.includes(a.status)
-      const color = colorOf(a.type)
-      const t = a.tokens
-      const total = t.input + t.output + t.cacheRead + t.cacheWrite
-      const label = (a.label.split('\n')[0] ?? '').trim()
-      const info = met.lanes[a.id]
-      const rs = resultState(a.status, roleOf(a.type) === 'reviewer' ? (info?.major ?? null) : null)
-      const isReview = roleOf(a.type) === 'reviewer' && info?.major !== null && info?.major !== undefined
-      return (
-        <Box key={a.id} flexDirection="column" borderStyle="round" borderColor={color} borderDimColor={!isLive} paddingX={1}>
-          <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
-            <Text color={st.color}>{st.icon}</Text>
-            <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              <Text weight="semibold" wrap="end" maxLines={1}>
-                {a.description}
-              </Text>
-            </Box>
-            <Text weight="semibold" tabular wrap="clip">
-              {usdText(a.usd ?? undefined)}
-            </Text>
-          </Box>
-          <Box key="who" flexDirection="row" flexWrap="nowrap" columnGap={1} alignItems="center">
-            <Text color={color} size="caption" weight="bold" wrap="clip">
-              {roleOf(a.type).toUpperCase()}
-            </Text>
-            {/* What gives way on a narrow card: the type first; the model, the status and the time stay whole. */}
-            <Box flexGrow={1} flexShrink={1} minWidth={0}>
-              {typeLabel(a.type) !== '' && (
-                <Text dimColor size="footnote" wrap="end" maxLines={1}>
-                  {typeLabel(a.type)}
+    const sessionBlock = (
+      <Box key="session" flexDirection="column" paddingX={1}>
+        <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
+          <Text dimColor size="caption" weight="semibold" wrap="clip">
+            SESSION
+          </Text>
+          <Text dimColor size="caption" wrap="clip">
+            {l.mainTurns} turn{l.mainTurns === 1 ? '' : 's'}
+          </Text>
+        </Box>
+        {sessRow(
+          'total',
+          <Text key="tl" wrap="end" maxLines={1}>
+            <Text weight="semibold">Total</Text>
+            <Text dimColor size="footnote"> (/cost estimate)</Text>
+          </Text>,
+          `${tokensText(tokens)} tok`,
+          usdText(l.sessionUsd ?? undefined),
+          true,
+        )}
+        {sessRow('main', `Main conversation · ${l.mainTurns} turn${l.mainTurns === 1 ? '' : 's'}`, `${tokensText(mainTokens)} tok`, usdText(mainUsd))}
+        {sessRow('sub', `Subagents · ${all.length}`, `${tokensText(subTokens)} tok`, all.length > 0 ? totalText : usdText(0))}
+        {byType.length > 0 && (
+          <Box flexDirection="column" rowGap={0}>
+            {isTerminal ? (
+              // Terminal: whole cells, laid out to the pane's width.
+              <Box key="share" flexDirection="row" flexWrap="nowrap">
+                {splitCells(Math.max(0, (e.props.bodyColumns ?? 40) - 2), byType.map(shareOf)).map((n, i) => (
+                  <Text key={byType[i]?.type ?? String(i)} color={colorOf(byType[i]?.type ?? '')} wrap="clip">
+                    {'█'.repeat(n)}
+                  </Text>
+                ))}
+              </Box>
+            ) : (
+              <Box key="share" flexDirection="row" flexWrap="nowrap" overflow="hidden">
+                {byType.map((g, i) => (
+                  <Box
+                    key={g.type}
+                    overflow="hidden"
+                    minWidth={0}
+                    {...(i === byType.length - 1
+                      ? { flexGrow: 1, flexShrink: 1 }
+                      : { flexShrink: 0, width: `${Math.round(shareOf(g) * 100)}%` })}
+                  >
+                    <Text mono size="caption" color={colorOf(g.type)} wrap="clip" maxLines={1}>
+                      {'█'.repeat(RUN)}
+                    </Text>
+                  </Box>
+                ))}
+              </Box>
+            )}
+            {byType.map(g => (
+              <Box key={`t-${g.type}`} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+                <Text color={colorOf(g.type)}>■</Text>
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Text wrap="end" maxLines={1}>
+                    {g.type}
+                  </Text>
+                </Box>
+                <Text dimColor size="footnote" tabular wrap="clip">
+                  ×{g.n} · {tokensText(g.tokens)} · {since(g.ms)} ·
                 </Text>
-              )}
-            </Box>
-            <Text {...(isTerminal ? {} : { color: MODEL_HEX[familyOf(a.model)] })} size="footnote" weight="semibold" wrap="clip">
-              {shortModel(a.model)}
-            </Text>
-            <Text color={rs === 'MAJOR found' ? 'error' : st.color} size="footnote" wrap="clip" {...(rs === 'MAJOR found' ? { weight: 'bold' } : {})}>
-              {rs === 'MAJOR found' ? rs : st.word}
-            </Text>
-            <Text dimColor size="footnote" tabular wrap="clip">
-              {since(runMs(a, now))}
-            </Text>
-            <Text dimColor size="footnote" tabular wrap="clip">
-              {filesOf(a.id).length} file{filesOf(a.id).length === 1 ? '' : 's'}
-            </Text>
-          </Box>
-          {/* One Text, so a narrow card ends the row with … instead of cutting a number. */}
-          <Text key="tok" size="footnote" tabular wrap="end" maxLines={1}>
-            <Text weight="semibold">{tokensText(total)} tok</Text>
-            <Text dimColor> · in </Text>
-            {tokensText(t.input)}
-            <Text dimColor> · out </Text>
-            {tokensText(t.output)}
-            <Text dimColor> · cache read </Text>
-            {tokensText(t.cacheRead)}
-            <Text dimColor> · write </Text>
-            {tokensText(t.cacheWrite)}
-          </Text>
-          {info !== undefined && info.brief !== '' && (
-            <Text key="brief" dimColor size="footnote" wrap="end" maxLines={2}>
-              {info.brief}
-            </Text>
-          )}
-          {isReview && info !== undefined && (
-            <Text key="verdict" size="footnote" tabular wrap="end" maxLines={1} {...(info.major !== null && info.major > 0 ? { color: AMBER, weight: 'semibold' } : { dimColor: true })}>
-              {verdictText({ major: info.major ?? 0, minor: info.minor })}
-            </Text>
-          )}
-          {skillsRow(`skills-${a.id}`, info?.skills ?? [])}
-          {isLive && label !== '' && label !== a.description && (
-            <Text italic dimColor size="footnote" wrap="end" maxLines={1}>
-              {label}
-            </Text>
-          )}
-          {fileRows(a.id, color)}
-        </Box>
-      )
-    }
-
-    const live = all.filter(a => LIVE.includes(a.status)).sort((x, y) => y.startTime - x.startTime)
-    const done = all.filter(a => !LIVE.includes(a.status)).sort((x, y) => (y.endTime ?? now) - (x.endTime ?? now))
-
-    return (
-      <Box flexDirection="column" rowGap={1}>
-        {learn}
-        {filesCard}
-        {sessionBlock}
-        {chips}
-        <Box flexDirection="column" paddingX={1}>
-          <Box flexDirection="row" flexWrap="nowrap" justifyContent="space-between" columnGap={1}>
-            <Text weight="bold" wrap="clip">
-              {all.length} subagent{all.length === 1 ? '' : 's'}
-            </Text>
-            <Text weight="bold" tabular wrap="clip">
-              {totalText}
-            </Text>
-          </Box>
-          <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
-            {statusLine}
-          </Text>
-        </Box>
-
-        <Box flexDirection="column" paddingX={1}>
-          {stat('Tokens', tokensText(tokens), 'tok', true)}
-          {stat('  input · output', `${tokensText(tok.input)} · ${tokensText(tok.output)}`, 'io')}
-          {stat('  cache read · write', `${tokensText(tok.cacheRead)} · ${tokensText(tok.cacheWrite)}`, 'cache')}
-          {stat('Agent time', since(agentMs), 'agent-ms', true)}
-          {stat('  wall clock', since(lastEnd - firstStart), 'wall')}
-          <Text dimColor size="caption" wrap="end" maxLines={1}>
-            estimate, as /cost{isPartial && hasCost ? '; + some have no cost yet' : ''}
-          </Text>
-        </Box>
-
-        <Box flexDirection="column" paddingX={1} rowGap={0}>
-          {isTerminal ? (
-            // Terminal: whole cells, laid out to the pane's width.
-            <Box key="share" flexDirection="row" flexWrap="nowrap">
-              {splitCells(Math.max(0, (e.props.bodyColumns ?? 40) - 2), byType.map(shareOf)).map((n, i) => (
-                <Text key={byType[i]?.type ?? String(i)} color={colorOf(byType[i]?.type ?? '')} wrap="clip">
-                  {'█'.repeat(n)}
-                </Text>
-              ))}
-            </Box>
-          ) : (
-          <Box key="share" flexDirection="row" flexWrap="nowrap" overflow="hidden">
-            {byType.map((g, i) => (
-              <Box
-                key={g.type}
-                overflow="hidden"
-                minWidth={0}
-                {...(i === byType.length - 1
-                  ? { flexGrow: 1, flexShrink: 1 }
-                  : { flexShrink: 0, width: `${Math.round(shareOf(g) * 100)}%` })}
-              >
-                <Text mono size="caption" color={colorOf(g.type)} wrap="clip" maxLines={1}>
-                  {'█'.repeat(RUN)}
+                <Text tabular wrap="clip">
+                  {usdText(hasCost ? g.usd : undefined)}
                 </Text>
               </Box>
             ))}
           </Box>
-          )}
-          {byType.map(g => (
-            <Box key={`t-${g.type}`} flexDirection="row" flexWrap="nowrap" columnGap={1}>
-              <Text color={colorOf(g.type)}>■</Text>
-              <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                <Text wrap="end" maxLines={1}>
-                  {g.type}
-                </Text>
-              </Box>
-              <Text dimColor size="footnote" tabular wrap="clip">
-                ×{g.n} · {tokensText(g.tokens)} · {since(g.ms)} ·
-              </Text>
-              <Text tabular wrap="clip">
-                {usdText(hasCost ? g.usd : undefined)}
-              </Text>
-            </Box>
-          ))}
-        </Box>
+        )}
+        {/* One footnote line: agent time · wall clock · plan limits. */}
+        <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
+          {all.length > 0 && <Text>{`Agent time ${since(agentMs)} · wall clock ${since(lastEnd - firstStart)}`}</Text>}
+          {all.length > 0 && limitsLine !== '' && <Text> · </Text>}
+          {limitsLine !== '' && <Text>{limitsLine}</Text>}
+        </Text>
+        {isTerminal ? null : (
+          <Button key="tokbtn" label="Token detail" onPress={() => update($, tokenOpen, v => !v)}>
+            <Text dimColor size="footnote">{`Token detail ${isTokOpen ? '▾' : '▸'}`}</Text>
+          </Button>
+        )}
+        {(isTerminal || isTokOpen) && (
+          <Box flexDirection="column">
+            {stat('Tokens', tokensText(tokens), 'tok')}
+            {stat('  input · output', `${tokensText(tok.input)} · ${tokensText(tok.output)}`, 'io')}
+            {stat('  cache read · write', `${tokensText(tok.cacheRead)} · ${tokensText(tok.cacheWrite)}`, 'cache')}
+          </Box>
+        )}
+      </Box>
+    )
 
-        {mainLane}
-        {live.length > 0 && section(`ACTIVE · ${live.length}`)}
-        {live.map(card)}
-        {done.length > 0 && section(`FINISHED · ${done.length}`)}
-        {done.map(card)}
+    return (
+      <Box flexDirection="column" rowGap={1}>
+        {thisTurnBlock}
+        {agentsBlock}
+        {filesCard}
+        {sessionBlock}
+        {historyBlock}
       </Box>
     )
   })

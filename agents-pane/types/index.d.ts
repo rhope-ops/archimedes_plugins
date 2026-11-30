@@ -107,6 +107,9 @@ declare module 'claude-code' {
       // The session-wide files card: open or closed, and the path whose diff is open in it ('' when none).
       filesOpen: boolean
       cardFile: string
+      // The "Token detail" toggle of the session block, and the lanes whose file rows are open.
+      tokenOpen: boolean
+      laneFilesOpen: string[]
       metrics: Shaped<Metrics>
       // The newest 200 finished turns, a mirror of the store key 'turn-history'.
       history: Shaped<TurnRec[]>

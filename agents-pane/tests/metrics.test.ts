@@ -14,7 +14,6 @@ import {
   percentile,
   pushTurn,
   recordOf,
-  resultState,
   skillLoad,
   verdictOf,
 } from '../hooks/metrics'
@@ -116,17 +115,6 @@ test('brief: first 2 non-empty lines, at most 160 characters', async () => {
   expect(long.length).toBe(160)
   expect(long.endsWith('…')).toBe(true)
   expect(briefOf('')).toBe('')
-})
-
-test('result state: running, done, failed, MAJOR found', async () => {
-  expect(resultState('running', null)).toBe('running')
-  expect(resultState('pending', null)).toBe('running')
-  expect(resultState('completed', 0)).toBe('done')
-  expect(resultState('ended', null)).toBe('done')
-  expect(resultState('failed', null)).toBe('failed')
-  expect(resultState('killed', null)).toBe('failed')
-  expect(resultState('completed', 2)).toBe('MAJOR found')
-  expect(resultState('running', 2)).toBe('running')
 })
 
 test('turn records: cost is the session cost change; newest 200; bad stored values dropped', async () => {

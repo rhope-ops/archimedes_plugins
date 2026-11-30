@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { diff, lineOf, markOf } from '../hooks/diff'
-import { MODEL_HEX, change, commit, familyOf, roleOf, touch, typeLabel, utf8Bytes } from '../hooks/files'
+import { change, commit, roleOf, touch, typeLabel, utf8Bytes } from '../hooks/files'
 import { costRecord, isSafeId, splitCells, sync, tokensText } from '../hooks/pricing'
 
 const PANE = {
@@ -72,10 +72,14 @@ test('totals, token split, per-type rows and a card for each agent; live first',
   const now = Date.now()
   await setup($, on, () => [agent('a1', 'completed', 0.004, now - 95_000, 'Explore'), agent('a2', 'running', 1.234, now - 95_000)])
   await poke($)
+  // The token detail is behind a toggle on the desktop (the terminal always shows it).
+  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await first.press({ key: 'tokbtn' })
+  await first.unmount()
   for (const surface of ['desktop', 'terminal'] as const) {
     const texts = await paneTexts($, surface)
     const all = texts.join('\n')
-    expect(all).toContain('2 subagents')
+    expect(all).toContain('Subagents · 2')
     expect(all).toContain('1 running · 1 done')
     // The total is the sum of the /cost estimates: 1.234 + 0.004.
     expect(texts).toContain('$1.24')
@@ -91,7 +95,7 @@ test('totals, token split, per-type rows and a card for each agent; live first',
     expect(texts).toContain('Explore')
     expect(texts).toContain('worker')
     expect(all).toContain('Editing a2.py')
-    expect(all).toContain('estimate, as /cost')
+    expect(all).toContain('(/cost estimate)')
     expect(all.indexOf('ACTIVE · 1')).toBeLessThan(all.indexOf('FINISHED · 1'))
     expect(all.indexOf('Task a2')).toBeLessThan(all.indexOf('Task a1'))
   }
@@ -131,8 +135,8 @@ test("no '+' after the total before any agent has a cost; a '+' when some have n
   const total = async (surface: 'desktop' | 'terminal') => {
     await poke($)
     const texts = await paneTexts($, surface)
-    // The header total is the text right after the "N subagents" text.
-    return texts[texts.findIndex(t => /subagents$/.test(t)) + 1]
+    // The subagent cost is the text 2 after the "Subagents · N" label (its tokens come first).
+    return texts[texts.findIndex(t => /^Subagents · /.test(t)) + 2]
   }
   for (const surface of ['desktop', 'terminal'] as const) {
     list = [agent('a1', 'running', undefined, now), agent('a2', 'running', undefined, now - 1000)]
@@ -214,7 +218,7 @@ test('the session block: main conversation beside the subagents, and the session
     // $3.00 for the session, less $0.75 for the subagent.
     expect(texts).toContain('$2.25')
     expect(texts).toContain('Subagents · 1')
-    expect(texts).toContain('Session total')
+    expect(texts).toContain('Total')
     expect(texts).toContain('$3.00')
     expect(texts).toContain('53.5k tok')
   }
@@ -400,7 +404,12 @@ test('pane: files in the lane of the agent that touched them; a press opens the 
   await $.tool.call({ tool: 'Read', file_path: '/src/a.ts' })
   await $.tool.call({ tool: 'Edit', file_path: '/repo/src/b.ts', old_string: 'const x = fit(counts)', new_string: 'const x = fit(advisor)', agentId: 'r1' } as never)
 
+  // The lanes' file rows are behind "N files ▸".
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'lf-main' })
+  await ui.press({ key: 'lf-r1' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // The main lane has a.ts (read); the reviewer's lane has b.ts with its counts.
   expect((await ui.find({ key: 'lane-main' }))?.text).toContain('a.ts')
   expect((await ui.find({ key: 'lane-main' }))?.text).not.toContain('b.ts')
@@ -423,7 +432,7 @@ test('pane: files in the lane of the agent that touched them; a press opens the 
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ key: 'f-r1|/repo/src/b.ts' })).toBeUndefined()
-  expect((await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join('|')).toContain('1 subagent')
+  expect((await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join('|')).toContain('Subagents · 1')
   await ui.unmount()
 
   // Show reviewers again; a commit marks the changed file committed (terminal: a plain list).
@@ -457,7 +466,7 @@ test('review fixes: a one-line change in a long file stays one line; each lane s
   expect(utf8Bytes('aé日🙂')).toBe(1 + 2 + 3 + 4)
 })
 
-test('card: the role once, the model in its family color, the status word in its color', async ($, on) => {
+test('card: the role once, the model neutral, a status icon in its color', async ($, on) => {
   const now = Date.now()
   await setup($, on, () => [agent('r1', 'running', 0.5, now - 5_000, 'reviewer'), agent('g1', 'completed', 0.1, now - 9_000, 'general-purpose')])
   await poke($)
@@ -468,14 +477,15 @@ test('card: the role once, the model in its family color, the status word in its
   expect(r1.match(/reviewer/gi)?.length).toBe(1)
   expect((await ui.find({ key: 'g1' }))?.text).not.toContain('general-purpose')
   expect(texts.length).toBeGreaterThan(0)
-  const model = (await ui.findAll({ type: 'Text', text: 'sonnet 5.5' }))
-  expect(model.length).toBe(2)
-  expect(model.every(m => m.props.color === MODEL_HEX.sonnet)).toBe(true)
-  const words = await ui.findAll({ type: 'Text', text: /^(running|done)$/ })
-  expect(words.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(['done:success', 'running:suggestion'])
+  // Line 2: model · time · tokens, in the neutral dim style (no model color).
+  const meta = await ui.findAll({ type: 'Text', text: /^sonnet 5\.5 · / })
+  expect(meta.length).toBe(2)
+  expect(meta.every(m => m.props.color === undefined && m.props.dimColor === true)).toBe(true)
+  // The status is an icon in its color; there is no status word.
+  const icons = await ui.findAll({ type: 'Text', text: /^(●|✓)$/ })
+  expect(icons.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(expect.arrayContaining(['●:suggestion', '✓:success']))
+  expect(await ui.find({ type: 'Text', text: /^(running|done)$/ })).toBeUndefined()
   await ui.unmount()
-  expect(familyOf('claude-opus-5-5')).toBe('opus')
-  expect(familyOf(null)).toBe('other')
   expect(typeLabel('Explore')).toBe('')
   expect(typeLabel('code-reviewer')).toBe('code-reviewer')
   expect(typeLabel('db-migrator')).toBe('db-migrator')
@@ -484,7 +494,7 @@ test('card: the role once, the model in its family color, the status word in its
   expect(typeLabel('Plan')).toBe('Plan')
 })
 
-test('card at terminal width: the token row is one cut line, the status word stays whole', async ($, on) => {
+test('card at terminal width: the token row is one cut line, the status icon stays whole', async ($, on) => {
   const now = Date.now()
   await setup($, on, () => [agent('r1', 'running', 0.5, now - 5_000, 'code-reviewer')])
   await poke($)
@@ -492,8 +502,8 @@ test('card at terminal width: the token row is one cut line, the status word sta
   const tok = await ui.find({ type: 'Text', text: /tok · in/ })
   expect(tok?.props?.wrap).toBe('end')
   expect(tok?.props?.maxLines).toBe(1)
-  const word = (await ui.findAll({ type: 'Text', text: 'running' })).find(w => w.props.color === 'suggestion')
-  expect(word?.props?.wrap).toBe('clip')
+  // The status is an icon: it stays whole.
+  expect((await ui.find({ type: 'Text', text: '●' }))?.props?.color).toBe('suggestion')
   // The only shrinking part of the row holds the type.
   expect((await ui.find({ type: 'Text', text: 'code-reviewer' }))?.props?.wrap).toBe('end')
   await ui.unmount()

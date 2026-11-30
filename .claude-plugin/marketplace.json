@@ -12,7 +12,7 @@
     {
       "name": "agents-pane",
       "source": "./agents-pane",
-      "description": "Side pane of agents and files: a lane per agent colored by role, with tokens, cost, files and diffs; a baseline, a turn history, review verdicts and skills for learning"
+      "description": "Side pane of agents and files: a lane per agent colored by role, with tokens, cost, files and diffs; this-turn numbers next to your median and p90, a files card, a turn history, review verdicts and skills"
     },
     {
       "name": "advisor-watch",
