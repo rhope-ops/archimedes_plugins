@@ -495,6 +495,10 @@ test('card: the role once, the model neutral, a status icon in its color', async
   // The reviewer is running (●, accent), the other agent and the idle main conversation are done (✓, success).
   expect(icons.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(['●:suggestion', '✓:success', '✓:success'])
   expect(await ui.find({ type: 'Text', text: /^(running|done)$/ })).toBeUndefined()
+  // Each icon sits in a slot of one fixed width, so a ● that turns into a ✓ does not move the role or the title.
+  const slots = await ui.findAll({ key: 'status' })
+  expect(slots.length).toBe(3)
+  expect(slots.every(b => b.props.width === 2 && b.props.flexShrink === 0)).toBe(true)
   await ui.unmount()
   expect(typeLabel('Explore')).toBe('')
   expect(typeLabel('code-reviewer')).toBe('code-reviewer')
@@ -514,7 +518,10 @@ test('card at terminal width: the token row is one cut line, the status icon sta
   expect(tok?.props?.maxLines).toBe(1)
   // The status is an icon: it stays whole.
   expect((await ui.find({ type: 'Text', text: '●' }))?.props?.color).toBe('suggestion')
-  // The only shrinking part of the row holds the type.
-  expect((await ui.find({ type: 'Text', text: 'code-reviewer' }))?.props?.wrap).toBe('end')
+  // The only shrinking part of the row holds the type, after the model, the time and the tokens (left-aligned).
+  expect((await ui.find({ type: 'Text', text: /code-reviewer/ }))?.props?.wrap).toBe('end')
+  const card = (await ui.find({ key: 'r1' }))?.text ?? ''
+  expect(card.indexOf(' tok')).toBeGreaterThan(-1)
+  expect(card.indexOf(' tok')).toBeLessThan(card.indexOf('code-reviewer'))
   await ui.unmount()
 })
