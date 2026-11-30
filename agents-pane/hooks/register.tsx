@@ -499,6 +499,10 @@ export const register: Register = on => {
       ...met.turns.map(t => ({ key: `n${t.n}`, n: String(t.n), ms: t.ms, calls: t.calls, out: t.out, usd: t.usd, breaks: t.breaks })),
       ...(liveT ? [{ key: 'live', n: `${met.turns.length + 1}●`, ms: Math.max(0, now - liveT.startedAt), calls: liveT.calls, out: liveT.out, usd: usdNow(liveT.startUsd), breaks: liveT.breaks }] : []),
     ].slice(-30)
+    // Column widths: on desktop the # column takes the free width, so the numbers end at the right edge like
+    // THIS TURN; the terminal keeps its narrow fixed widths (a 40-column pane fits the row).
+    const histCol = (isFirst: boolean) =>
+      isTerminal ? { flexShrink: 0, width: isFirst ? 4 : 7 } : isFirst ? { flexGrow: 1, flexShrink: 1, minWidth: 4 } : { flexShrink: 0, width: 8 }
     const historyBlock = (
       <Box key="history" flexDirection="column" paddingX={1}>
         <Text dimColor size="caption" weight="semibold">
@@ -511,7 +515,7 @@ export const register: Register = on => {
         ) : (
           <Box flexDirection="row" flexWrap="nowrap">
             {['#', 'time', 'calls', 'out', '~$', 'breaks'].map(name => (
-              <Box key={name} {...(name === '#' ? { flexGrow: 1, flexShrink: 1, minWidth: 4 } : { flexShrink: 0, width: 8 })} justifyContent={name === '#' ? 'flex-start' : 'flex-end'}>
+              <Box key={name} {...histCol(name === '#')} justifyContent={name === '#' ? 'flex-start' : 'flex-end'}>
                 <Text dimColor size="caption" wrap="clip">
                   {name}
                 </Text>
@@ -525,7 +529,7 @@ export const register: Register = on => {
           return (
             <Box key={r.key} flexDirection="row" flexWrap="nowrap">
               {[r.n, since(r.ms), String(r.calls), tokensText(r.out), r.usd === null ? '–' : usdText(r.usd), String(r.breaks)].map((v, i) => (
-                <Box key={String(i)} {...(i === 0 ? { flexGrow: 1, flexShrink: 1, minWidth: 4 } : { flexShrink: 0, width: 8 })} justifyContent={i === 0 ? 'flex-start' : 'flex-end'}>
+                <Box key={String(i)} {...histCol(i === 0)} justifyContent={i === 0 ? 'flex-start' : 'flex-end'}>
                   <Text tabular size="footnote" wrap="clip" {...col}>
                     {v}
                   </Text>
@@ -786,9 +790,10 @@ export const register: Register = on => {
         {tokensText(t.cacheWrite)}
       </Text>
     )
-    // The status icon in a fixed-width slot, so a ● that turns into a ✓ does not move the role and the title.
+    // The status icon in a fixed-width slot, so a ● that turns into a ✓ does not move the role and the title
+    // (one cell in the terminal, where each glyph is one cell).
     const statusSlot = (color: string, icon: string) => (
-      <Box key="status" width={2} flexShrink={0} justifyContent="center">
+      <Box key="status" width={isTerminal ? 1 : 2} flexShrink={0} justifyContent="center">
         <Text color={color} wrap="clip">
           {icon}
         </Text>

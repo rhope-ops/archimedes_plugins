@@ -518,6 +518,8 @@ test('card at terminal width: the token row is one cut line, the status icon sta
   expect(tok?.props?.maxLines).toBe(1)
   // The status is an icon: it stays whole.
   expect((await ui.find({ type: 'Text', text: '●' }))?.props?.color).toBe('suggestion')
+  // One cell for the icon in the terminal.
+  expect((await ui.find({ key: 'status' }))?.props?.width).toBe(1)
   // The only shrinking part of the row holds the type, after the model, the time and the tokens (left-aligned).
   expect((await ui.find({ type: 'Text', text: /code-reviewer/ }))?.props?.wrap).toBe('end')
   const card = (await ui.find({ key: 'r1' }))?.text ?? ''
