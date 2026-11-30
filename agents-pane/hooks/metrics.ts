@@ -134,7 +134,7 @@ export function capLanes<T>(lanes: Record<string, T>): Record<string, T> {
   return keys.length <= KEEP_SESSION ? lanes : Object.fromEntries(keys.slice(-KEEP_SESSION).map(k => [k, lanes[k] as T]))
 }
 
-export const NO_LANE: LaneInfo = { brief: '', type: '', major: null, minor: null, skills: [] }
+export const NO_LANE: LaneInfo = { brief: '', type: '', major: null, minor: null, skills: [], turn: 0 }
 
 // The record of a finished turn, from its live counts, its end clock and its cost.
 export function recordOf(live: LiveTurn, durationMs: number, endUsd: number | null, at: number): TurnRec {

@@ -88,11 +88,11 @@ export type LiveTurn = {
 }
 
 // What the pane keeps of one agent beyond the ledger ('main' for the main conversation): the first lines of
-// its prompt, its type, its review verdict (null until it ends with a text) and the skills it loaded.
-export type LaneInfo = { brief: string; type: string; major: number | null; minor: number | null; skills: SkillLoad[] }
+// its prompt, its type, its review verdict (null until it ends with a text), the skills it loaded and the number of the turn it was spawned in (0 when unknown).
+export type LaneInfo = { brief: string; type: string; major: number | null; minor: number | null; skills: SkillLoad[]; turn: number }
 
 // This session's turns, the turn that runs now, and the lanes' extra data. Starts over when the session id changes.
-export type Metrics = { sessionId: string; turns: (TurnRec & { n: number; fix: number })[]; live: LiveTurn | null; lanes: Record<string, LaneInfo> }
+export type Metrics = { sessionId: string; turns: (TurnRec & { n: number; fix: number })[]; live: LiveTurn | null; lanes: Record<string, LaneInfo>; mainModel: string }
 
 declare module 'claude-code' {
   interface PluginState {

@@ -25,10 +25,10 @@ const agent = (id: string, type: string, status: string, usd: number) => ({
   cost: { usd },
 })
 
-type Env = { sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown>; files: Map<string, string> }
+type Env = { spawnIds: string[]; sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown>; files: Map<string, string> }
 
 async function engine($: any, on: any, cwd = '/'): Promise<Env> {
-  const env: Env = { sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map(), files: new Map() }
+  const env: Env = { spawnIds: [], sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map(), files: new Map() }
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('clock.every', () => ({ value: undefined }))
@@ -43,7 +43,7 @@ async function engine($: any, on: any, cwd = '/'): Promise<Env> {
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('tool.call', () => ({ result: {} }))
-  on('agent.spawn', (_: unknown, e: { subagentType: string }) => ({ agentId: e.subagentType === 'reviewer' ? 'r1' : 'w1', model: 'sonnet' }) as never)
+  on('agent.spawn', (_: unknown, e: { subagentType: string }) => ({ agentId: env.spawnIds.shift() ?? (e.subagentType === 'reviewer' ? 'r1' : 'w1'), model: 'sonnet' }) as never)
   on('turn.step', async function* (_: unknown, e: { turnId: string; index: number }) {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], serverToolUses: [], stopReason: 'end_turn', usage: env.stepUsage }
   })
@@ -98,7 +98,7 @@ test('a turn over p90 shows amber in the history', async ($, on) => {
 })
 
 test('history of earlier sessions loads from the store', async ($, on) => {
-  const env: Env = { sessionUsd: 0, list: [], stepUsage: null, store: new Map(), files: new Map() }
+  const env: Env = { spawnIds: [], sessionUsd: 0, list: [], stepUsage: null, store: new Map(), files: new Map() }
   env.store.set('turn-history', Array.from({ length: 20 }, () => ({ at: 1, ms: 1, calls: 5, out: 1000, usd: 0.2, subs: 0, skills: [], breaks: 0 })))
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -153,6 +153,11 @@ test('a worker never gets a verdict or the MAJOR found state', async ($, on) => 
   const t = await texts($)
   expect(t).not.toContain('MAJOR found')
   expect(t.join('\n')).not.toContain('MAJOR 1')
+  // Done: the ✓ icon in the success color.
+  const ui0 = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui0.find({ key: 'w1' }))?.text).toContain('✓')
+  expect((await ui0.findAll({ type: 'Text', text: '✓' })).map((x: { props?: { color?: string } }) => x.props?.color)).toContain('success')
+  await ui0.unmount()
 })
 
 test('the /cost record keeps its old keys and adds turns: started_at, ended_at, usd', async ($, on) => {
@@ -186,12 +191,14 @@ test('a reviewer with MAJOR 0 is done; a reviewer with no VERDICT line shows no 
     const t = await texts($, surface)
     expect(t).toContain('MAJOR 0 · MINOR 3')
     expect(t).not.toContain('MAJOR found')
+    expect(t).toContain('✓')
   }
   // A second turn: the same lane ends with no VERDICT line.
   await $.turn.complete({ turnId: 'r2', agentId: 'r1', reason: 'answer', answer: '**MAJOR**\n1. a\n2. b\nMAJOR MAJOR', durationMs: 5, isAborted: false })
   const t = await texts($)
   expect(t.join('\n')).not.toContain('MINOR')
   expect(t).not.toContain('MAJOR found')
+  expect(t).toContain('✓')
 })
 
 test('the files card: closed shows totals; open lists only changed files; a row opens its diff; lanes show a file count', async ($, on) => {
@@ -302,7 +309,8 @@ test('empty state: files only read give no files card; the terminal card is one 
   expect((await texts($)).join('\n')).not.toContain('changed')
   expect((await texts($, 'terminal')).join('\n')).not.toContain('changed')
   // The main lane counts changed files only: the read file is not counted.
-  expect(await texts($)).toContain('0 files ▸')
+  expect(await texts($)).toContain('0 files')
+  expect(await texts($)).not.toContain('0 files ▸')
   await $.tool.call({ tool: 'Edit', file_path: '/repo/changed.md', old_string: 'a', new_string: 'c' } as never)
   expect(await texts($)).toContain('1 file ▸')
   // Terminal: only the totals line; no rows, no buttons.
@@ -358,5 +366,32 @@ test('verdict badge: red for MAJOR above 0, neutral for 0; fix rounds only with 
   expect(calm?.props?.color).toBeUndefined()
   expect(calm?.props?.dimColor).toBe(true)
   expect(await ui.find({ type: 'Text', text: 'Fix rounds 1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('fix rounds belong to the lane\'s own turn; waiting is the accent color; the main lane has model, time, tokens', async ($, on) => {
+  const env = await engine($, on)
+  env.list = [agent('r1', 'reviewer', 'completed', 0.2), agent('r2', 'reviewer', 'completed', 0.2), agent('r3', 'reviewer', 'completed', 0.2), agent('q1', 'worker', 'waiting', 0.1)]
+  // Turn 1: two reviewers (r1, r2), so one fix round. The spawn answers with r1, then r2.
+  env.spawnIds = ['r1', 'r2', 'r3']
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await step($)
+  await $.agent.spawn({ prompt: 'a', description: 'a', subagentType: 'reviewer' } as never)
+  await $.agent.spawn({ prompt: 'b', description: 'b', subagentType: 'reviewer' } as never)
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 1000, isAborted: false })
+  // Turn 2: one reviewer (r3): no fix round for it; the lanes of turn 1 keep their own count.
+  await $.turn.start({ text: 'go again', turnId: 't2' })
+  await $.agent.spawn({ prompt: 'c', description: 'c', subagentType: 'reviewer' } as never)
+  await $.turn.complete({ turnId: 'r3', agentId: 'r3', reason: 'answer', answer: 'VERDICT: MAJOR 0 · MINOR 0', durationMs: 5, isAborted: false })
+  await $.turn.complete({ turnId: 'r1', agentId: 'r1', reason: 'answer', answer: 'VERDICT: MAJOR 0 · MINOR 0', durationMs: 5, isAborted: false })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const lane = async (id: string) => (await ui.find({ key: id }))?.text ?? ''
+  expect(await lane('r1')).toContain('Fix rounds 1')
+  expect(await lane('r3')).not.toContain('Fix rounds')
+  // A waiting agent shows the accent color, not amber.
+  const waiting = await ui.findAll({ type: 'Text', text: '◔' })
+  expect(waiting.map((x: { props?: { color?: string } }) => x.props?.color)).toEqual(['suggestion'])
+  // The main lane: model · time · tokens.
+  expect(await ui.find({ type: 'Text', text: /^sonnet 5\.5 · .*tok$/ })).toBeDefined()
   await ui.unmount()
 })

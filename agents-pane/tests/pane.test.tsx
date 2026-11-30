@@ -92,11 +92,13 @@ test('totals, token split, per-type rows and a card for each agent; live first',
     expect(texts).toContain('4.0k · 6.0k')
     expect(texts).toContain('2.0k · 1.0k')
     // One row per type, with its count.
-    expect(texts).toContain('Explore')
-    expect(texts).toContain('worker')
+    // The role chips name each role with its count (the per-type rows are gone).
+    if (surface === 'desktop') {
+      expect(texts).toContain('explore 1')
+      expect(texts).toContain('worker 1')
+    }
     expect(all).toContain('Editing a2.py')
     expect(all).toContain('(/cost estimate)')
-    expect(all.indexOf('ACTIVE · 1')).toBeLessThan(all.indexOf('FINISHED · 1'))
     expect(all.indexOf('Task a2')).toBeLessThan(all.indexOf('Task a1'))
   }
 })
@@ -135,8 +137,8 @@ test("no '+' after the total before any agent has a cost; a '+' when some have n
   const total = async (surface: 'desktop' | 'terminal') => {
     await poke($)
     const texts = await paneTexts($, surface)
-    // The subagent cost is the text 2 after the "Subagents · N" label (its tokens come first).
-    return texts[texts.findIndex(t => /^Subagents · /.test(t)) + 2]
+    // The subagent cost is the text right after the "Subagents · N" label.
+    return texts[texts.findIndex(t => /^Subagents · /.test(t)) + 1]
   }
   for (const surface of ['desktop', 'terminal'] as const) {
     list = [agent('a1', 'running', undefined, now), agent('a2', 'running', undefined, now - 1000)]
@@ -189,7 +191,7 @@ test('a running agent that leaves the list ends; the terminal share bar is exact
   expect(texts.join('\n')).not.toContain('running')
   // bodyColumns 50, padding 1 each side: 48 cells, split 1 : 3 by cost.
   const bar = texts.filter(t => /^█+$/.test(t))
-  expect(bar.map(t => t.length)).toEqual([12, 36])
+  expect(bar.map(t => t.length)).toEqual([36, 12])
 })
 
 test('splitCells: exact width, at least one cell per part with a share', async () => {
@@ -210,17 +212,21 @@ test('the session block: main conversation beside the subagents, and the session
       usage: { model: 'claude-opus-5-5', input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 2000 },
     } as never)
   }
+  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await first.press({ key: 'tokbtn' })
+  await first.unmount()
   for (const surface of ['desktop', 'terminal'] as const) {
     const texts = await paneTexts($, surface)
     expect(texts).toContain('SESSION')
-    expect(texts).toContain('Main conversation · 2 turns')
-    expect(texts).toContain('47.0k tok')
+    expect(texts).toContain('Main conversation')
+    expect(texts.join('\n')).toContain('47.0k tok')
     // $3.00 for the session, less $0.75 for the subagent.
     expect(texts).toContain('$2.25')
     expect(texts).toContain('Subagents · 1')
     expect(texts).toContain('Total')
     expect(texts).toContain('$3.00')
-    expect(texts).toContain('53.5k tok')
+    // The token detail (open on the terminal, behind a toggle on the desktop) holds the session's tokens.
+    expect(texts).toContain('53.5k')
   }
   sessionUsd = 0
 })
@@ -265,7 +271,7 @@ test('each turn end writes the /cost record where the token-log hook reads it', 
     { window: 'seven_day', percent_used: 41, resets_at: null },
   ])
   expect(typeof r.limits_read_at).toBe('string')
-  expect(await paneTexts($, 'desktop')).toContain('Plan limits: 5h 12% · 7d 41%')
+  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 12% · 7d 41%')
   rateLimits = []
 
   // TOKEN_LOG_HOME moves it; TOKEN_LOG=off stops it.
@@ -299,8 +305,8 @@ test('a subagent turn with usage does not count as main; /clear starts the ledge
   await $.turn.complete({ turnId: 'm1', ...DONE, usage: used } as never)
   await $.turn.complete({ turnId: 's1', agentId: 'a1', ...DONE, usage: used } as never)
   let texts = await paneTexts($, 'desktop')
-  expect(texts).toContain('Main conversation · 1 turn')
-  expect(texts).toContain('200 tok')
+  expect(texts).toContain('1 turn')
+  expect(texts.join('\n')).toContain('200 tok')
   // A late, smaller /cost reading does not lower the total.
   sessionUsd = 0.5
   await $.turn.complete({ turnId: 's2', agentId: 'a1', ...DONE } as never)
@@ -310,7 +316,7 @@ test('a subagent turn with usage does not count as main; /clear starts the ledge
   sessionUsd = 0.1
   await $.turn.complete({ turnId: 'm2', ...DONE, usage: used } as never)
   texts = await paneTexts($, 'desktop')
-  expect(texts).toContain('Main conversation · 1 turn')
+  expect(texts).toContain('1 turn')
   expect(texts).toContain('$0.10')
   sessionUsd = 0
   sessionIdNow = 'sess-1'
@@ -322,20 +328,20 @@ test('plan limits: an empty reading keeps the last one, a lower one replaces it,
   rateLimits = [{ kind: 'five_hour', percentUsed: 97 }, { kind: 'seven_day', percentUsed: 60 }]
   await setup($, on, () => [agent('a1', 'running', 0.1, now - 1000)])
   await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('Plan limits: 5h 97% · 7d 60%')
+  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 97% · 7d 60%')
   // No windows in this response: the last reading stays.
   rateLimits = []
   await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('Plan limits: 5h 97% · 7d 60%')
+  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 97% · 7d 60%')
   // The 5-hour window reset: the newer, lower reading wins.
   rateLimits = [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: 61 }]
   await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('Plan limits: 5h 3% · 7d 61%')
+  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 3% · 7d 61%')
   // /clear: a new ledger with no limits until the next reading.
   sessionIdNow = 'sess-2'
   rateLimits = []
   await poke($)
-  expect((await paneTexts($, 'desktop')).join('\n')).not.toContain('Plan limits')
+  expect((await paneTexts($, 'desktop')).join('\n')).not.toContain('plan limits')
   sessionIdNow = 'sess-1'
 })
 
@@ -406,12 +412,14 @@ test('pane: files in the lane of the agent that touched them; a press opens the 
 
   // The lanes' file rows are behind "N files ▸".
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'lf-main' })
+  // The main lane only read a.ts: it shows "0 files" and has no toggle.
+  expect(await ui.find({ key: 'lf-main' })).toBeUndefined()
   await ui.press({ key: 'lf-r1' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // The main lane has a.ts (read); the reviewer's lane has b.ts with its counts.
-  expect((await ui.find({ key: 'lane-main' }))?.text).toContain('a.ts')
+  // The main lane lists no file (a.ts was only read); the reviewer's lane has b.ts with its counts.
+  expect((await ui.find({ key: 'lane-main' }))?.text).toContain('0 files')
+  expect((await ui.find({ key: 'lane-main' }))?.text).not.toContain('a.ts')
   expect((await ui.find({ key: 'lane-main' }))?.text).not.toContain('b.ts')
   const row = await ui.find({ key: 'f-r1|/repo/src/b.ts' })
   expect(row?.text).toContain('b.ts')
@@ -441,7 +449,8 @@ test('pane: files in the lane of the agent that touched them; a press opens the 
   await ui.unmount()
   await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' })
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await term.find({ type: 'Text', text: /a\.ts/ }))?.text).toContain('○')
+  // A lane lists only changed files: the read file a.ts is not in the terminal list.
+  expect(await term.find({ type: 'Text', text: /a\.ts/ })).toBeUndefined()
   expect((await term.find({ type: 'Text', text: /b\.ts/ }))?.text).toContain('✔')
   await term.unmount()
 })
@@ -483,7 +492,8 @@ test('card: the role once, the model neutral, a status icon in its color', async
   expect(meta.every(m => m.props.color === undefined && m.props.dimColor === true)).toBe(true)
   // The status is an icon in its color; there is no status word.
   const icons = await ui.findAll({ type: 'Text', text: /^(●|✓)$/ })
-  expect(icons.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(expect.arrayContaining(['●:suggestion', '✓:success']))
+  // The reviewer is running (●, accent), the other agent and the idle main conversation are done (✓, success).
+  expect(icons.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(['●:suggestion', '✓:success', '✓:success'])
   expect(await ui.find({ type: 'Text', text: /^(running|done)$/ })).toBeUndefined()
   await ui.unmount()
   expect(typeLabel('Explore')).toBe('')

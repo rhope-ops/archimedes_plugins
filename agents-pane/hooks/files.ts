@@ -25,22 +25,6 @@ export const ROLE_NAMED: Record<Role, string> = {
   explore: 'gray',
 }
 
-// Model family colors (desktop): one each, apart from the role colors and the state colors.
-export type Family = 'fable' | 'opus' | 'sonnet' | 'haiku' | 'other'
-export function familyOf(model: string | null): Family {
-  const m = /(fable|opus|sonnet|haiku)/i.exec(model ?? '')
-  return m ? (m[1]?.toLowerCase() as Family) : 'other'
-}
-export const MODEL_HEX: Record<Family, string> = {
-  fable: '#c9a227',
-  opus: '#c2703d',
-  sonnet: '#4a8fc2',
-  haiku: '#7fa650',
-  other: '#8a94a6',
-}
-// The terminal has too few named colors to keep models apart from roles and states: there the model
-// is bold, with no color.
-
 // The agent type shown beside the role tag: only when it says more than the role word does.
 export function typeLabel(type: string): string {
   const t = type.trim()
