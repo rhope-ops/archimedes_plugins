@@ -13,6 +13,9 @@ test('cleanGoal: the first line; none and unclear answers give no goal', async (
   expect(cleanGoal('Goal: Fix it')).toBe('Fix it')
   expect(cleanGoal('Goalkeeper stats page')).toBe('Goalkeeper stats page')
   expect(cleanGoal('Phrase book export')).toBe('Phrase book export')
+  expect(cleanGoal('Goal phrase — Fix it')).toBe('Fix it')
+  expect(cleanGoal('**Goal**: Fix it')).toBe('Fix it')
+  for (const t of ['Goal-setting page redesign', 'Phrase-level diff view', 'Intent-based routing', 'Label-free export']) expect(cleanGoal(t)).toBe(t)
   for (const t of ['I cannot tell what this is for', 'Not clear', 'No clear goal here', 'Unknown', 'N/A', 'I cannot determine it']) expect(cleanGoal(t)).toBe('')
 })
 

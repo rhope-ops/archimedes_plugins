@@ -13,8 +13,9 @@ export const CONTINUE_MS = 120_000
 // The model's answer as a goal: its first line, cut to 60 characters. '' when the model said "none" or
 // said it could not tell (its own refusal text is never a goal).
 const UNCLEAR = /\b(unclear|not clear|cannot (tell|determine)|no clear|unknown|n\/a)\b/i
-// A label the model puts before the goal ("Goal phrase: ", "**Goal:** "); only with a ':' or dash after it.
-const LABEL = /^(\*\*)?(goal phrase|goal|phrase|intent|label)(\*\*)?\s*[:\-–]\s*(\*\*)?\s*/i
+// A label the model puts before the goal ("Goal phrase: ", "**Goal:** ", "Goal — "): a ':' after it, or a dash
+// with a space on one side, so a hyphenated goal word ("Goal-setting page") stays.
+const LABEL = /^(\*\*)?(goal phrase|goal|phrase|intent|label)(\*\*)?(\s*:|\s+[-–—]|[-–—]\s+)\s*(\*\*)?\s*/i
 export function cleanGoal(text: string): string {
   const line = (text.split('\n').find(l => l.trim() !== '') ?? '').trim()
   const bare = line.replace(LABEL, '').replace(/^["'`*]+|["'`*.]+$/g, '').trim()
