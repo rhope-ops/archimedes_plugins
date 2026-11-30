@@ -69,7 +69,7 @@ function describe(tool: string, input: Record<string, unknown>): string {
 const GOAL_SYSTEM =
   "You label what a person's request to a coding assistant is for. Reply with only the goal as a short phrase " +
   'of 3 to 7 words in sentence case: the intent, not the steps (for example "Polish the subagents pane" or ' +
-  '"Find why the login test fails"). No quotes, no period. Then, on a second line, "seconds: N": how long the ' +
+  '"Find why the login test fails"). No label before it (not "Goal:"), no quotes, no period. Then, on a second line, "seconds: N": how long the ' +
   'assistant will probably take to do the whole request, a whole number of seconds (a quick answer 10, a small edit ' +
   '60, a feature 600, a large build 1800). If the request is too short or unclear to label, reply with only the word: none. ' +
   'Nothing else.'
