@@ -52,14 +52,14 @@ test('the band shows the running tool; with no task done there is no estimate', 
   clockMs = 60_000
   await $.turn.complete({ turnId: 't1', ...DONE })
 
-  // Later turns with no task list: still no estimate, and nothing is kept between sessions.
+  // Later turns with no task list: still no estimate. Each finished turn leaves one record in the store.
   for (const id of ['t2', 't3', 't4', 't5']) {
     clockMs += 1000
     await $.turn.start({ text: 'go', turnId: id })
     clockMs += 60_000
     await $.turn.complete({ turnId: id, ...DONE })
   }
-  expect(store.size).toBe(0)
+  expect(store.get('eta-history')).toEqual(Array.from({ length: 5 }, () => ({ guess: null, actual: expect.any(Number), tasks: 0 })))
   const end = await $.ui.mount({ ...BAND, surface: 'terminal' })
   // Done with no estimate: the outcome alone, green.
   const doneText = await end.find({ type: 'Text', text: /Done/ })
@@ -72,7 +72,7 @@ type Body = Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>
 type Status = 'pending' | 'in_progress' | 'completed' | 'deleted'
 
 // An engine stand-in whose task tools answer as the real ones do.
-function taskEngine(on: Parameters<Body>[1], clock: { ms: number }) {
+function taskEngine(on: Parameters<Body>[1], clock: { ms: number }, saved?: unknown) {
   let nextId = 0
   const known = new Set<string>()
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -82,7 +82,7 @@ function taskEngine(on: Parameters<Body>[1], clock: { ms: number }) {
   on('clock.every', () => ({ value: undefined }))
   on('clock.now', () => ({ value: clock.ms }))
   on('agent.list', () => ({ value: [] }))
-  on('store.get', () => ({ value: undefined }))
+  on('store.get', () => ({ value: saved }))
   on('store.set', () => ({ value: undefined }))
   on('tool.call', (_, e) => {
     const a = e as unknown as Record<string, unknown>
@@ -274,4 +274,31 @@ test('the band shows the goal, not "Thinking": the model summary, then the task 
   await $.turn.start({ text: 'yes', turnId: 't2' })
   expect(asked.length).toBe(1)
   expect(await texts('desktop')).toContain('Polish the subagents pane')
+})
+
+test('the goal line shows the step and the task in progress', async ($, on) => {
+  const clock = { ms: 0 }
+  taskEngine(on, clock)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  for (const s of ['a', 'b', 'c']) await $.tool.call(create(s))
+  await $.tool.call(set('1', 'completed'))
+  await $.tool.call(set('2', 'in_progress'))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join(' | ')
+  await ui.unmount()
+  expect(all).toContain('step 2 of 3 · b')
+})
+
+test('stored turns calibrate the guess and the band shows the sample count', async ($, on) => {
+  const clock = { ms: 0 }
+  // Five stored turns, each twice as long as its guess.
+  taskEngine(on, clock, Array.from({ length: 5 }, () => ({ guess: 60, actual: 120, tasks: 3 })))
+  on('model.complete', () => ({ value: { isAnswered: true, text: 'Polish the pane\nseconds: 100', usage: {} } as never }))
+  on('clock.after', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'make the pane better please', turnId: 't1' })
+  clock.ms = 10_000
+  // Guess 100 s x 2 = 200 s, less 10 s on the clock.
+  expect((await band($)).eta).toContain('~3m10s left · guess cal 5')
 })

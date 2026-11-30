@@ -2,9 +2,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Plan, Progress, TaskList } from '../types'
-import { duration, estimate, guessOf } from './eta'
-import type { Estimate } from './eta'
-import { activeTitle, apply, applyChange, completedChange } from './tasks'
+import { calibrate, cleanRecords, duration, estimate, guessOf, pushRecord } from './eta'
+import type { Estimate, EtaRecord } from './eta'
+import { apply, applyChange, completedChange, stepGoal } from './tasks'
 import {
   SPIN,
   STATE_HEX,
@@ -31,6 +31,9 @@ const now = atom({ plugin: 'task-progress', key: 'now' } as const, 0)
 const isHidden = atom({ plugin: 'task-progress', key: 'isHidden' } as const, false)
 const advisorSession = atom({ plugin: 'task-progress', key: 'advisorSession' } as const, 0)
 const agentTypes = atom({ plugin: 'task-progress', key: 'agentTypes' } as const, {})
+// The finished turns kept between sessions (newest 50): a mirror of the store key below.
+const etaRecords = atom({ plugin: 'task-progress', key: 'etaRecords' } as const, [])
+const STORE_KEY = 'eta-history'
 
 // The band redraws this often while a turn runs, so the bar moves smoothly.
 const TICK_MS = 150
@@ -105,7 +108,8 @@ async function track($: EngineInterface, tool: string, args: Record<string, unkn
     // The first estimate of the turn's length, for the verdict at its end.
     const t = await $.clock.now()
     const list = await read($, tasks)
-    await patch($, p => (!p.isRunning || p.predictedMs !== null ? p : { ...p, predictedMs: firstGuess(t - p.startedAt, planOf(list, p.completedInTurn), p.guessMs) }))
+    const recs = await read($, etaRecords)
+    await patch($, p => (!p.isRunning || p.predictedMs !== null ? p : { ...p, predictedMs: firstGuess(t - p.startedAt, planOf(list, p.completedInTurn), p.guessMs, recs) }))
   }
 }
 
@@ -125,8 +129,8 @@ function targetOf(est: Estimate, elapsedMs: number): number | null {
 }
 
 // The whole turn's length by the first estimate, or null with none yet.
-function firstGuess(elapsedMs: number, plan: Plan, guessMs: number | null): number | null {
-  const est = estimate(elapsedMs, plan, guessMs)
+function firstGuess(elapsedMs: number, plan: Plan, guessMs: number | null, records: readonly EtaRecord[]): number | null {
+  const est = estimate(elapsedMs, plan, guessMs, records)
   return est.kind === 'eta' ? elapsedMs + est.leftMs : null
 }
 
@@ -141,10 +145,11 @@ async function startTicker($: EngineInterface): Promise<{ cancel: () => void }> 
       const ms = await $.clock.now()
       await update($, now, () => ms)
       const list = await read($, tasks)
+      const recs = await read($, etaRecords)
       await patch($, p => {
         if (!p.isRunning) return p
         const elapsedMs = Math.max(0, ms - p.startedAt)
-        const est = estimate(elapsedMs, planOf(list, p.completedInTurn), p.guessMs)
+        const est = estimate(elapsedMs, planOf(list, p.completedInTurn), p.guessMs, recs)
         const shownFrac = ease(p.shownFrac, targetOf(est, elapsedMs))
         return shownFrac === p.shownFrac ? p : { ...p, shownFrac }
       })
@@ -175,11 +180,12 @@ async function askGoal($: EngineInterface, turnId: string, text: string): Promis
       )
       const goal = r.isAnswered ? cleanGoal(r.text) : ''
       const guessMs = r.isAnswered ? guessOf(r.text) : null
+      const recs = await read($, etaRecords)
       if (goal !== '' || guessMs !== null) {
         await patch($, p =>
           p.turnId !== turnId
             ? p
-            : { ...p, goal: goal !== '' ? goal : p.goal, guessMs, predictedMs: p.predictedMs ?? guessMs },
+            : { ...p, goal: goal !== '' ? goal : p.goal, guessMs, predictedMs: p.predictedMs ?? (guessMs === null ? null : calibrate(guessMs, recs).ms) },
         )
       }
     } catch {}
@@ -194,6 +200,10 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
     await $.command.register({ name: 'progress', description: 'Show or hide the task progress band' })
+    try {
+      const saved = cleanRecords(await $.store.get(STORE_KEY))
+      await update($, etaRecords, () => saved)
+    } catch {}
     try {
       // After a reload in the middle of a turn, start the clock again.
       const p = await read($, progress)
@@ -316,7 +326,19 @@ export const register: Register = on => {
     try {
       const t = await $.clock.now()
       const outcome = { answer: 'Done', aborted: 'Stopped', refusal: 'Refused', error: 'Error' }[e.reason]
+      const before = await read($, progress)
       await patch($, p => ({ ...p, isRunning: false, endedAt: t, current: '', file: '', fileVerb: '', fileRole: '', outcome }))
+      // One record per finished turn, kept between sessions: the guess, the real length, the task total.
+      if (e.reason === 'answer' && before !== null && before.isRunning) {
+        const rec: EtaRecord = {
+          guess: before.guessMs === null ? null : Math.round(before.guessMs / 1000),
+          actual: Math.round(Math.max(0, t - before.startedAt) / 1000),
+          tasks: (await read($, tasks)).length,
+        }
+        const list = pushRecord(await read($, etaRecords), rec)
+        await update($, etaRecords, () => list)
+        await $.store.set(STORE_KEY, list)
+      }
     } catch {}
     return next(e)
   })
@@ -333,12 +355,12 @@ export const register: Register = on => {
     const elapsedMs = Math.max(0, t - p.startedAt)
     const taskList = await read($, tasks)
     const plan = planOf(taskList, p.completedInTurn)
-    // What the turn is for: the task in progress, else the model's summary of the prompt.
+    // What the turn is for: "step n of total · task in progress" when the list has tasks, else the model's summary.
     // A task left in progress by an earlier turn does not hide this turn's goal.
-    const goal = (p.hasTaskChange ? activeTitle(taskList) : '') || p.goal
+    const goal = p.hasTaskChange ? stepGoal(taskList, p.goal) : p.goal
 
     // The state, its color, and the fill.
-    const est = p.isRunning ? estimate(elapsedMs, plan, p.guessMs) : null
+    const est = p.isRunning ? estimate(elapsedMs, plan, p.guessMs, await read($, etaRecords)) : null
     const v = !p.isRunning && p.outcome === 'Done' && p.predictedMs !== null ? verdict(p.predictedMs, elapsedMs) : null
     // An estimate can vanish mid-turn (the last task done): then the bar
     // keeps its fill and its running color instead of going back to the learning sweep.
@@ -367,7 +389,11 @@ export const register: Register = on => {
     const head = `${mark} ${clock(elapsedMs)}`
     let eta = ''
     // No label while the estimate learns: the moving glow says it, and "n/5" told nobody anything.
-    if (est?.kind === 'eta') eta = `~${duration(est.leftMs)} left`
+    if (est?.kind === 'eta') {
+      // The basis, with its sample count: tasks done (plan), or the stored turns that calibrated the guess.
+      const basis = est.basis === 'plan' ? `plan ${est.samples}` : est.samples > 0 ? `guess cal ${est.samples}` : 'guess'
+      eta = `~${duration(est.leftMs)} left · ${basis}`
+    }
     else if (est !== null) eta = ''
     else if (v !== null) eta = `est ${duration(p.predictedMs ?? 0)} ${v.text}`
     else eta = p.outcome
