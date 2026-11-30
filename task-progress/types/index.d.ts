@@ -26,6 +26,9 @@ export type Progress = {
   // What this turn is for, in a few words: from the in-progress task, else a short model summary of
   // the prompt. Empty until known. Kept for this session only.
   goal: string
+  // The goal of the turn before, and the first 7 words of this turn's prompt: the fallbacks when the model gives no goal.
+  prevGoal: string
+  promptWords: string
   turnId: string
   // True once a task tool call changed the list in this turn: only then does the task name the goal.
   hasTaskChange: boolean

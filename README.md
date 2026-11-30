@@ -22,7 +22,11 @@ Costs are estimates from Claude Code (the same as `/cost`), not a bill. On a sub
 Two sources, best first. Both are rough; expect them to be wrong by a wide margin.
 
 1. **The task list** (TaskCreate, TaskUpdate or TodoWrite): once at least 1 task is done in this turn, time per done task × tasks left.
-2. **A guess from the prompt**: before any task is done, the model's guess of the whole turn's length (see the goal call below), corrected by the stored turns (see "How the guess is corrected"). Time left is the guess minus the clock. A turn that runs past its guess keeps a floor of time left that grows with the clock, so the percent creeps toward the end and stays under about 90% until the turn is done. A prompt shorter than 12 characters ("yes") gets no guess, and the meter sweeps until a task is done.
+2. **A guess from the prompt**: before any task is done, the model's guess of the whole turn's length (see the goal call below), corrected by the stored turns (see "How the guess is corrected"). Time left is the guess minus the clock. A turn that runs past its guess keeps a floor of time left that grows with the clock, so the percent creeps toward the end and stays under about 90% until the turn is done. A notification is not a prompt that you typed: the goal call is not made for it. When Haiku answers `none` or says it cannot tell, the band shows the task in progress, else the goal of the turn before, else the first 7 words of your prompt.
+
+A prompt shorter than 12 characters ("yes") gets no guess, and the meter sweeps until a task is done.
+
+The clock shows the whole turn. A message that you send in the middle of a turn, and a notification (for example from a background agent) less than 120 seconds after the turn ended, continue the same clock. A prompt that you type after the turn ended starts the clock at 0:00.
 
 The band shows the basis after the time left: `plan 2` (2 tasks done in this turn), `guess` (the raw guess) or `guess cal 7` (the guess corrected by 7 stored turns).
 
@@ -33,6 +37,7 @@ The band shows the basis after the time left: `plan 2` (2 tasks done in this tur
 3. When 5 or more records have a guess, the mod multiplies the new guess by the median of (real length ÷ guess) over those records.
 4. With fewer than 5 samples, the mod uses the raw guess.
 5. An estimate from the task list (1 task or more done in this turn) always wins.
+6. task-progress stores only turns that ended with an answer, because only those give a true length. The pane stores every turn, because the spend of a stopped turn is real.
 
 ### The goal line
 
@@ -55,6 +60,9 @@ The pane has a baseline block at the top. Each number is Claude Code's own data;
 - **Brief**: the first 2 lines of the prompt that started the agent, at most 160 characters.
 - **Result state**: `running`, `done`, `failed` or `MAJOR found`.
 - **Skills of a lane**: each skill that the agent loaded, with the method. `tool`: the Skill tool. `read`: a Read of a SKILL.md file. `slice`: a shell command that shows part of a SKILL.md file (grep, sed, head, tail, cat or awk). A slice is amber, because a part of a skill can miss steps.
+
+- **Review verdict, how it is read**: the mod reads the free text of the reviewer. `No MAJOR findings` or `MAJOR findings: none` counts 0. Under a heading `MAJOR` (or `MAJOR findings`), it counts the top-level list items up to the next heading. Else it counts the list items that start with the word `MAJOR`. When the text states nothing, the verdict is hidden. Only an agent with the reviewer role gets a verdict.
+- **Cost record for the token log**: at each turn end the pane writes the `/cost` record (version 1, all older keys unchanged). It has one more key, `turns`: the newest 200 turns of the session, each as `{"started_at": "2026-11-30T15:00:00.000Z", "ended_at": "2026-11-30T15:01:01.000Z", "usd": 0.5}`. The `usd` value is the change of the session `/cost` estimate over the turn. A turn with no cost is left out.
 
 The stored records hold numbers and skill names only. They hold no prompt text and no file text.
 

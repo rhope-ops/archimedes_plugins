@@ -77,18 +77,48 @@ export function isCacheBreak(u: { input_tokens?: unknown; cache_creation_input_t
   return n(u?.input_tokens) + n(u?.cache_creation_input_tokens) > BREAK_TOKENS
 }
 
-// The number of lines of a text that hold the exact word (a whole word, case as given).
-export function countWord(text: string, word: string): number {
-  const re = new RegExp(`(^|[^A-Za-z0-9_])${word}($|[^A-Za-z0-9_])`)
-  return text.split('\n').filter(l => re.test(l)).length
+const ITEM = /^(\s*)([-*]|\d+[.)])\s+/
+// A heading line: a markdown heading, a line of bold text alone, or a bare MAJOR / MINOR / Checked line.
+const bare = (line: string) => line.replace(/[#*_:\s]+/g, ' ').trim().toLowerCase()
+function isHeading(line: string): boolean {
+  if (ITEM.test(line)) return false
+  if (/^\s*#{1,6}\s/.test(line) || /^\s*\*\*[^*]+\*\*:?\s*$/.test(line)) return true
+  const b = bare(line)
+  return b === 'major' || b === 'major findings' || b === 'minor' || b === 'minor findings' || b.startsWith('checked')
 }
 
-// A review's verdict from its final text: lines with MAJOR and lines with MINOR.
-export function verdictOf(text: string): { major: number; minor: number } {
-  return { major: countWord(text, 'MAJOR'), minor: countWord(text, 'MINOR') }
+// The count for one level (MAJOR or MINOR) in a review's free text, or null when the text does not say.
+// Rules, in order: (a) "no MAJOR findings" or "MAJOR ... none" is 0; (b) under a heading of the level, the
+// top-level list items up to the next heading; (c) else the list items that begin with the word; (d) else unknown.
+export function levelCount(text: string, word: 'MAJOR' | 'MINOR'): number | null {
+  if (new RegExp(`\\bno ${word} findings?\\b`, 'i').test(text) || new RegExp(`\\b${word}[^\\n]{0,15}\\bnone\\b`, 'i').test(text)) return 0
+  const lines = text.split('\n')
+  const level = word.toLowerCase()
+  const at = lines.findIndex(l => !ITEM.test(l) && (bare(l) === level || bare(l) === `${level} findings`))
+  if (at >= 0) {
+    let n = 0
+    let indent: number | null = null
+    for (const l of lines.slice(at + 1)) {
+      if (isHeading(l)) break
+      const m = ITEM.exec(l)
+      if (m === null) continue
+      const ind = (m[1] ?? '').length
+      if (indent === null) indent = ind
+      if (ind <= indent) n++
+    }
+    return n
+  }
+  const inline = new RegExp(`^\\s*([-*]|\\d+[.)])\\s+(\\*\\*)?${word}\\b`)
+  const n = lines.filter(l => inline.test(l)).length
+  return n > 0 ? n : null
 }
 
-export const verdictText = (v: { major: number; minor: number }) => `MAJOR ${v.major} · MINOR ${v.minor}`
+// A review's verdict from its final text; a level the text does not state is null (the verdict then stays hidden).
+export function verdictOf(text: string): { major: number | null; minor: number | null } {
+  return { major: levelCount(text, 'MAJOR'), minor: levelCount(text, 'MINOR') }
+}
+
+export const verdictText = (v: { major: number; minor: number | null }) => `MAJOR ${v.major} · MINOR ${v.minor ?? '?'}`
 
 // Reviewer agents spawned in a turn after the first are fix rounds.
 export const fixRounds = (reviewersSpawned: number) => Math.max(0, reviewersSpawned - 1)
@@ -136,6 +166,13 @@ export function skillLoad(tool: string, args: Record<string, unknown>): SkillLoa
 // Add a skill load once per name and method.
 export function addSkill(list: readonly SkillLoad[], s: SkillLoad): SkillLoad[] {
   return list.some(x => x.name === s.name && x.method === s.method) ? [...list] : [...list, s]
+}
+
+// Per-session caps: the newest turns and lanes kept, the oldest dropped.
+export const KEEP_SESSION = 500
+export function capLanes<T>(lanes: Record<string, T>): Record<string, T> {
+  const keys = Object.keys(lanes)
+  return keys.length <= KEEP_SESSION ? lanes : Object.fromEntries(keys.slice(-KEEP_SESSION).map(k => [k, lanes[k] as T]))
 }
 
 export const NO_LANE: LaneInfo = { brief: '', type: '', major: null, minor: null, skills: [] }

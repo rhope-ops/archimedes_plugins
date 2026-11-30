@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Plan, Progress, TaskList } from '../types'
+import { CONTINUE_MS, cleanGoal, isNotification, promptWords } from './goal'
 import { calibrate, cleanRecords, duration, estimate, guessOf, pushRecord } from './eta'
 import type { Estimate, EtaRecord } from './eta'
 import { apply, applyChange, completedChange, stepGoal } from './tasks'
@@ -24,7 +25,7 @@ import type { Change } from './tasks'
 
 // Change a tag when its value's fields change: it declines what an older version stored.
 const progress = atom({ plugin: 'task-progress', key: 'progress' } as const, null, {
-  shape: 'progress-7',
+  shape: 'progress-8',
 })
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [], { shape: 'tasks-3' })
 const now = atom({ plugin: 'task-progress', key: 'now' } as const, 0)
@@ -70,14 +71,9 @@ const GOAL_SYSTEM =
   'of 3 to 7 words in sentence case: the intent, not the steps (for example "Polish the subagents pane" or ' +
   '"Find why the login test fails"). No quotes, no period. Then, on a second line, "seconds: N": how long the ' +
   'assistant will probably take to do the whole request, a whole number of seconds (a quick answer 10, a small edit ' +
-  '60, a feature 600, a large build 1800). Nothing else.'
+  '60, a feature 600, a large build 1800). If the request is too short or unclear to label, reply with only the word: none. ' +
+  'Nothing else.'
 const MIN_GOAL_PROMPT = 12
-
-export function cleanGoal(text: string): string {
-  const line = (text.split('\n').find(l => l.trim() !== '') ?? '').trim()
-  const bare = line.replace(/^(goal:\s*)/i, '').replace(/^["'`*]+|["'`*.]+$/g, '').trim()
-  return bare.length > 60 ? `${bare.slice(0, 59)}…` : bare
-}
 
 // Change the band's state while a turn is known; no-op before the first turn.
 async function patch($: EngineInterface, fn: (p: Progress) => Progress): Promise<void> {
@@ -179,13 +175,15 @@ async function askGoal($: EngineInterface, turnId: string, text: string): Promis
         { signal: stop.signal },
       )
       const goal = r.isAnswered ? cleanGoal(r.text) : ''
+      // The model answered but gave no goal ("none", or its own "unclear"): fall back, never show that text.
+      const isEmpty = r.isAnswered && goal === ''
       const guessMs = r.isAnswered ? guessOf(r.text) : null
       const recs = await read($, etaRecords)
-      if (goal !== '' || guessMs !== null) {
+      if (goal !== '' || guessMs !== null || isEmpty) {
         await patch($, p =>
           p.turnId !== turnId
             ? p
-            : { ...p, goal: goal !== '' ? goal : p.goal, guessMs, predictedMs: p.predictedMs ?? (guessMs === null ? null : calibrate(guessMs, recs).ms) },
+            : { ...p, goal: goal !== '' ? goal : isEmpty ? p.prevGoal || p.promptWords : p.goal, guessMs, predictedMs: p.predictedMs ?? (guessMs === null ? null : calibrate(guessMs, recs).ms) },
         )
       }
     } catch {}
@@ -237,7 +235,18 @@ export const register: Register = on => {
     try {
       const t = await $.clock.now()
       const isShort = e.text.trim().length < MIN_GOAL_PROMPT
+      const isNotice = isNotification(e.text)
+      const old = await read($, progress)
+      // The clock runs for the whole turn: a message that arrives mid-turn, or a notification soon after the
+      // turn ended, continues it. Only a new typed prompt after the turn ended starts a new clock.
+      const isContinued = old !== null && (old.isRunning || (isNotice && old.endedAt > 0 && t - old.endedAt < CONTINUE_MS))
       await update($, now, () => t)
+      if (isContinued) {
+        await patch($, p => ({ ...p, turnId: e.turnId, isRunning: true, endedAt: 0, outcome: '' }))
+        ticker?.cancel()
+        ticker = await startTicker($)
+        return next(e)
+      }
       await update($, progress, before => ({
         isRunning: true,
         startedAt: t,
@@ -245,8 +254,10 @@ export const register: Register = on => {
         steps: 0,
         tools: 0,
         current: '',
-        // A short reply ("yes", "go on") keeps the goal it continues.
-        goal: isShort ? (before?.goal ?? '') : '',
+        // A short reply ("yes", "go on") or a notification keeps the goal it continues.
+        goal: isShort || isNotice ? (before?.goal ?? '') : '',
+        prevGoal: before?.goal ?? '',
+        promptWords: promptWords(e.text),
         turnId: e.turnId,
         hasTaskChange: false,
         outcome: '',
@@ -263,7 +274,7 @@ export const register: Register = on => {
       }))
       ticker?.cancel()
       ticker = await startTicker($)
-      if (!isShort) await askGoal($, e.turnId, e.text)
+      if (!isShort && !isNotice) await askGoal($, e.turnId, e.text)
     } catch {}
     return next(e)
   })

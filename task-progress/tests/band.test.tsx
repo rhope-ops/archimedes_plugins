@@ -302,3 +302,92 @@ test('stored turns calibrate the guess and the band shows the sample count', asy
   // Guess 100 s x 2 = 200 s, less 10 s on the clock.
   expect((await band($)).eta).toContain('~3m10s left · guess cal 5')
 })
+
+// An engine stand-in for the goal and clock tests: the answer of the goal model and the clock are set by the test.
+function goalEngine(on: Parameters<Body>[1], env: { ms: number; answer: string; asked: string[] }) {
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: {} }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: env.ms }))
+  on('agent.list', () => ({ value: [] }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('model.complete', (_, e) => {
+    env.asked.push(e.prompt)
+    return { value: { isAnswered: true, text: env.answer, usage: {} } as never }
+  })
+}
+const bandText = async ($: Parameters<Body>[0]) => {
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join(' | ')
+  await ui.unmount()
+  return all
+}
+
+test('a notification does not ask the goal model and keeps the goal', async ($, on) => {
+  const env = { ms: 0, answer: 'Polish the pane\nseconds: 60', asked: [] as string[] }
+  goalEngine(on, env)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'make the pane show all totals', turnId: 't1' })
+  await $.turn.complete({ turnId: 't1', ...DONE })
+  env.ms = 200_000
+  await $.turn.start({ text: '<task-notification>agent done</task-notification>', turnId: 't2' })
+  expect(env.asked.length).toBe(1)
+  expect(await bandText($)).toContain('Polish the pane')
+})
+
+test('the model says unclear: the band never shows that text; fallbacks in order', async ($, on) => {
+  const env = { ms: 0, answer: 'Goal phrase unclear', asked: [] as string[] }
+  goalEngine(on, env)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // No earlier goal: the first 7 words of the prompt.
+  await $.turn.start({ text: 'please check the totals in the side pane now and again', turnId: 't1' })
+  let all = await bandText($)
+  expect(all).not.toContain('unclear')
+  expect(all).toContain('please check the totals in the side')
+  await $.turn.complete({ turnId: 't1', ...DONE })
+  // An earlier goal: it stays.
+  env.answer = 'Check the totals\nseconds: 30'
+  env.ms = 500_000
+  await $.turn.start({ text: 'another typed request that is long enough', turnId: 't2' })
+  expect(await bandText($)).toContain('Check the totals')
+  await $.turn.complete({ turnId: 't2', ...DONE })
+  env.answer = 'none'
+  env.ms = 900_000
+  await $.turn.start({ text: 'something else that is long enough', turnId: 't3' })
+  all = await bandText($)
+  expect(all).toContain('Check the totals')
+  expect(all).not.toContain('none')
+  // A task in progress wins.
+  await $.tool.call({ tool: 'TodoWrite', todos: [{ content: 'Fix totals', status: 'in_progress', activeForm: 'Fixing the totals' }] })
+  expect(await bandText($)).toContain('step 1 of 1 · Fixing the totals')
+})
+
+test('the clock shows the whole turn: mid-turn and notification turn.start continue it; a typed prompt restarts it', async ($, on) => {
+  const env = { ms: 0, answer: 'none', asked: [] as string[] }
+  goalEngine(on, env)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'first typed request here', turnId: 't1' })
+  env.ms = 30_000
+  // A message in the middle of the turn.
+  await $.turn.start({ text: 'one more thing please', turnId: 't2' })
+  expect(await bandText($)).toContain('0:30')
+  await $.turn.complete({ turnId: 't2', ...DONE })
+  // A notification 60 s after the end continues the same clock.
+  env.ms = 90_000
+  await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't3' })
+  expect(await bandText($)).toContain('1:30')
+  await $.turn.complete({ turnId: 't3', ...DONE })
+  // A notification after 120 s, and a typed prompt, start at 0:00.
+  env.ms = 500_000
+  await $.turn.start({ text: '<task-notification>late</task-notification>', turnId: 't4' })
+  expect(await bandText($)).toContain('0:00')
+  await $.turn.complete({ turnId: 't4', ...DONE })
+  env.ms = 510_000
+  await $.turn.start({ text: 'a fresh typed prompt', turnId: 't5' })
+  expect(await bandText($)).toContain('0:00')
+})

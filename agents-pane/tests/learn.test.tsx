@@ -25,10 +25,10 @@ const agent = (id: string, type: string, status: string, usd: number) => ({
   cost: { usd },
 })
 
-type Env = { sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown> }
+type Env = { sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown>; files: Map<string, string> }
 
 async function engine($: any, on: any): Promise<Env> {
-  const env: Env = { sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map() }
+  const env: Env = { sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map(), files: new Map() }
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('clock.every', () => ({ value: undefined }))
@@ -38,6 +38,8 @@ async function engine($: any, on: any): Promise<Env> {
   on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: env.sessionUsd } } as never }))
   on('store.get', (_: unknown, e: { key: string }) => ({ value: env.store.get(e.key) }))
   on('store.set', (_: unknown, e: { key: string; value: unknown }) => (env.store.set(e.key, e.value), { value: undefined }))
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
+  on('fs.write', (_: unknown, e: { path: string; text: string }) => (env.files.set(e.path, e.text), { value: undefined }))
   on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('tool.call', () => ({ result: {} }))
@@ -96,7 +98,7 @@ test('a turn over p90 shows amber in the history', async ($, on) => {
 })
 
 test('history of earlier sessions loads from the store', async ($, on) => {
-  const env: Env = { sessionUsd: 0, list: [], stepUsage: null, store: new Map() }
+  const env: Env = { sessionUsd: 0, list: [], stepUsage: null, store: new Map(), files: new Map() }
   env.store.set('turn-history', Array.from({ length: 20 }, () => ({ at: 1, ms: 1, calls: 5, out: 1000, usd: 0.2, subs: 0, skills: [], breaks: 0 })))
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -120,7 +122,7 @@ test('reviewer lane: brief, verdict, fix rounds, skills with method; MAJOR found
   await $.agent.spawn({ prompt: 'Review again', description: 'Review 2', subagentType: 'reviewer' } as never)
   await $.tool.call({ tool: 'Skill', skill: 'verify', agentId: 'w1' })
   await $.tool.call({ tool: 'Bash', command: 'sed -n 1,20p .claude/skills/deliver/SKILL.md', agentId: 'r1' })
-  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: 'MAJOR: guard gone\nMINOR: typo\nMINOR: name\nok', durationMs: 5, isAborted: false })
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: '- MAJOR: guard gone\n- MINOR: typo\n- MINOR: name\nok', durationMs: 5, isAborted: false })
   for (const surface of ['desktop', 'terminal'] as const) {
     const t = await texts($, surface)
     const all = t.join('\n')
@@ -139,4 +141,33 @@ test('reviewer lane: brief, verdict, fix rounds, skills with method; MAJOR found
   const tools = await ui.findAll({ type: 'Text', text: /verify \(tool\)/ })
   expect(tools.map((t: { props?: { color?: string } }) => t.props?.color)).not.toContain('warning')
   await ui.unmount()
+})
+
+test('a worker never gets a verdict or the MAJOR found state', async ($, on) => {
+  const env = await engine($, on)
+  env.list = [agent('w1', 'worker', 'completed', 0.1)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Fix it', description: 'Fix', subagentType: 'worker' } as never)
+  await $.turn.complete({ turnId: 'w', agentId: 'w1', reason: 'answer', answer: '- MAJOR: x\nFixed the MAJOR finding from the review', durationMs: 5, isAborted: false })
+  const t = await texts($)
+  expect(t).not.toContain('MAJOR found')
+  expect(t.join('\n')).not.toContain('MAJOR 1')
+  expect(t).toContain('done')
+})
+
+test('the /cost record keeps its old keys and adds turns: started_at, ended_at, usd', async ($, on) => {
+  const env = await engine($, on)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await step($)
+  env.sessionUsd = 1.5
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 60_000, isAborted: false })
+  for (let i = 0; i < 20 && env.files.size === 0; i++) await texts($)
+  const r = JSON.parse(env.files.get('/h/.claude/token-log/cost/sess-1.json') ?? '{}')
+  for (const k of ['version', 'session_id', 'written_at', 'session_usd', 'main_usd', 'subagents_usd', 'limits', 'limits_read_at', 'main', 'subagents']) expect(k in r).toBe(true)
+  expect(r.version).toBe(1)
+  expect(r.turns.length).toBe(1)
+  expect(Object.keys(r.turns[0])).toEqual(['started_at', 'ended_at', 'usd'])
+  expect(r.turns[0].usd).toBe(0.5)
+  expect(Date.parse(r.turns[0].ended_at) - Date.parse(r.turns[0].started_at)).toBe(60_000)
+  expect(r.turns[0].started_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/)
 })

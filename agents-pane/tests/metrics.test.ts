@@ -5,8 +5,8 @@ import {
   addSkill,
   baselineOf,
   briefOf,
+  capLanes,
   cleanTurns,
-  countWord,
   fixRounds,
   isCacheBreak,
   isOverP90,
@@ -60,13 +60,30 @@ test('cache break: input plus cache writes over 100,000', async () => {
   expect(isCacheBreak(null)).toBe(false)
 })
 
-test('verdict: lines with the exact word MAJOR and MINOR', async () => {
-  const text = ['Review of the diff', 'MAJOR: the guard is gone', 'MINOR: a typo', 'MINOR: a name', 'No major issue with the rest', 'MAJORITY agrees', 'MAJOR and MAJOR on one line'].join('\n')
-  expect(verdictOf(text)).toEqual({ major: 2, minor: 2 })
-  expect(countWord('', 'MAJOR')).toBe(0)
+test('verdict: the kit reviewer text, in the shapes it is written', async () => {
+  // (a) none
+  expect(verdictOf('No MAJOR findings.\n- a minor nit')).toMatchObject({ major: 0 })
+  expect(verdictOf('MAJOR findings: none')).toMatchObject({ major: 0 })
+  expect(verdictOf('no MINOR finding')).toMatchObject({ minor: 0 })
+  // (b) a heading, then the top-level items; a nested item does not count
+  expect(verdictOf('## MAJOR findings\n1. first\n2. second\n   - nested detail\n\n## MINOR\n- x')).toEqual({ major: 2, minor: 1 })
+  // a real-shaped report
+  const report = ['**MAJOR**', '1. guard gone', '2) test skipped', '', '**MINOR**', '- a', '- b', '- c', '- d', '- e', '', '**Checked and OK**', '- one', '- two'].join('\n')
+  expect(verdictOf(report)).toEqual({ major: 2, minor: 5 })
+  // (c) inline
+  expect(verdictOf('- MAJOR: x\n- MAJOR: y\n1. **MINOR** z')).toEqual({ major: 2, minor: 1 })
+  // (d) unknown
+  expect(verdictOf('The change looks fine, but there is a MAJOR concern about the cache.')).toEqual({ major: null, minor: null })
   expect(fixRounds(0)).toBe(0)
   expect(fixRounds(1)).toBe(0)
   expect(fixRounds(3)).toBe(2)
+})
+
+test('caps: lanes keep the newest 500', async () => {
+  const lanes = Object.fromEntries(Array.from({ length: 502 }, (_, i) => [`a${i}`, i]))
+  const kept = Object.keys(capLanes(lanes))
+  expect(kept.length).toBe(500)
+  expect(kept[0]).toBe('a2')
 })
 
 test('skill load method: tool, read, slice', async () => {

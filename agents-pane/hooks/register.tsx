@@ -5,7 +5,7 @@ import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metric
 import { diff, lineOf } from './diff'
 import { COMMIT, DIFF, MODEL_HEX, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, familyOf, roleOf, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
-import { NO_LANE, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, resultState, skillLoad, verdictOf, verdictText } from './metrics'
+import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, resultState, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
 
 const PANE = 'agents-pane'
@@ -46,7 +46,7 @@ async function live($: EngineInterface, fn: (t: LiveTurn) => LiveTurn): Promise<
 
 // Change one lane's extra data ('main' for the main conversation).
 async function lane($: EngineInterface, id: string, fn: (l: LaneInfo) => LaneInfo): Promise<void> {
-  await update($, metrics, m => ({ ...m, lanes: { ...m.lanes, [id]: fn(m.lanes[id] ?? NO_LANE) } }))
+  await update($, metrics, m => ({ ...m, lanes: capLanes({ ...m.lanes, [id]: fn(m.lanes[id] ?? NO_LANE) }) }))
 }
 
 // Start the ledger over when the session id changed (/clear). The first id seen is adopted.
@@ -137,7 +137,8 @@ async function writeCost($: EngineInterface, seq: number): Promise<void> {
   const l = await read($, ledger)
   // Never write one session's figures under another session's id.
   if (l.sessionId !== '' && l.sessionId !== id) return
-  const record = costRecord(l, id, Date.now())
+  const turns = (await read($, metrics)).turns
+  const record = costRecord(l, id, Date.now(), turns)
   // A newer write is queued: it reads newer figures, so this one is skipped.
   if (seq !== writes.seq) return
   await $.fs.write(`${base}/cost/${id}.json`, `${JSON.stringify(record, null, 1)}\n`)
@@ -348,7 +349,9 @@ export const register: Register = on => {
     try {
       if (e.agentId !== undefined) {
         // A subagent's last text: a review counts its MAJOR and MINOR lines.
-        if (typeof e.answer === 'string' && e.answer !== '') {
+        // Only a reviewer lane has a verdict: a worker's text never sets it.
+        const type = (await read($, ledger)).agents[e.agentId]?.type ?? (await read($, metrics)).lanes[e.agentId]?.type ?? ''
+        if (roleOf(type) === 'reviewer' && typeof e.answer === 'string' && e.answer !== '') {
           const v = verdictOf(e.answer)
           await lane($, e.agentId, l => ({ ...l, major: v.major, minor: v.minor }))
         }
@@ -357,7 +360,7 @@ export const register: Register = on => {
         if (m.live !== null) {
           const rec = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
           const fix = fixRounds(m.live.reviewers)
-          await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: cur.turns.length + 1, fix }] }))
+          await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: (cur.turns[cur.turns.length - 1]?.n ?? 0) + 1, fix }].slice(-KEEP_SESSION) }))
           const list = pushTurn(await read($, history), rec)
           await update($, history, () => list)
           await $.store.set(HISTORY_KEY, list)
@@ -431,6 +434,9 @@ export const register: Register = on => {
         {row('main', `Main conversation · ${l.mainTurns} turn${l.mainTurns === 1 ? '' : 's'}`, `${tokensText(mainTokens)} tok`, usdText(mainUsd))}
         {row('sub', `Subagents · ${all.length}`, `${tokensText(subTokens)} tok`, usdText(all.length > 0 ? subUsd : 0))}
         {row('total', 'Session total', `${tokensText(mainTokens + subTokens)} tok`, usdText(l.sessionUsd ?? undefined), true)}
+        <Text dimColor size="caption" wrap="end" maxLines={1}>
+          total = the /cost estimate
+        </Text>
         {limitsLine !== '' && (
           <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
             {limitsLine}
@@ -487,7 +493,7 @@ export const register: Register = on => {
         {baseRow('out', 'output tokens', dash(thisTurn?.out, tokensText), tokensText(session.out), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), thisTurn !== null && base.out.p90 !== null && thisTurn.out > base.out.p90)}
         {baseRow('usd', 'cost (est.)', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(session.usd), usdCell(base.usd.median), usdCell(base.usd.p90), false)}
         <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
-          Fix rounds {thisTurn?.fix ?? 0}
+          Fix rounds {thisTurn?.fix ?? 0} · session = sum of turns
         </Text>
       </Box>
     )
@@ -789,7 +795,7 @@ export const register: Register = on => {
       const total = t.input + t.output + t.cacheRead + t.cacheWrite
       const label = (a.label.split('\n')[0] ?? '').trim()
       const info = met.lanes[a.id]
-      const rs = resultState(a.status, info?.major ?? null)
+      const rs = resultState(a.status, roleOf(a.type) === 'reviewer' ? (info?.major ?? null) : null)
       const isReview = roleOf(a.type) === 'reviewer' && info?.major !== null && info?.major !== undefined
       return (
         <Box key={a.id} flexDirection="column" borderStyle="round" borderColor={color} borderDimColor={!isLive} paddingX={1}>
@@ -845,7 +851,7 @@ export const register: Register = on => {
           )}
           {isReview && info !== undefined && (
             <Text key="verdict" size="footnote" tabular wrap="end" maxLines={1} {...(info.major !== null && info.major > 0 ? { color: AMBER, weight: 'semibold' } : { dimColor: true })}>
-              {verdictText({ major: info.major ?? 0, minor: info.minor ?? 0 })}
+              {verdictText({ major: info.major ?? 0, minor: info.minor })}
             </Text>
           )}
           {skillsRow(`skills-${a.id}`, info?.skills ?? [])}
