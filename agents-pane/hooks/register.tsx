@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentSnap, DiffLine, FileEntry, Ledger } from '../types'
+import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metrics, SkillLoad } from '../types'
 import { diff, lineOf } from './diff'
 import { COMMIT, DIFF, MODEL_HEX, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, familyOf, roleOf, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
+import { NO_LANE, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, resultState, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
 
 const PANE = 'agents-pane'
@@ -28,7 +29,25 @@ const ledger = atom({ plugin: 'agents-pane', key: 'ledger' } as const, EMPTY, { 
 const files = atom({ plugin: 'agents-pane', key: 'files' } as const, [], { shape: 'files-3' })
 const hiddenRoles = atom({ plugin: 'agents-pane', key: 'hiddenRoles' } as const, [])
 const openFile = atom({ plugin: 'agents-pane', key: 'openFile' } as const, '')
+// The learning view: this session's turns, the turn that runs now and each lane's extra data (brief, review
+// verdict, skills). Change the tag when Metrics' fields change.
+const EMPTY_METRICS: Metrics = { sessionId: '', turns: [], live: null, lanes: {} }
+const metrics = atom({ plugin: 'agents-pane', key: 'metrics' } as const, EMPTY_METRICS, { shape: 'metrics-1' })
+// The finished turns of all sessions (newest 200), a mirror of the store key below.
+const history = atom({ plugin: 'agents-pane', key: 'history' } as const, [], { shape: 'history-1' })
+const HISTORY_KEY = 'turn-history'
+const AMBER = 'warning'
 const TITLE = 'Agents & files'
+
+// Change the live turn, if one runs. A no-op between turns.
+async function live($: EngineInterface, fn: (t: LiveTurn) => LiveTurn): Promise<void> {
+  await update($, metrics, m => (m.live === null ? m : { ...m, live: fn(m.live) }))
+}
+
+// Change one lane's extra data ('main' for the main conversation).
+async function lane($: EngineInterface, id: string, fn: (l: LaneInfo) => LaneInfo): Promise<void> {
+  await update($, metrics, m => ({ ...m, lanes: { ...m.lanes, [id]: fn(m.lanes[id] ?? NO_LANE) } }))
+}
 
 // Start the ledger over when the session id changed (/clear). The first id seen is adopted.
 // Resolves the id, so a caller can drop a reading taken under another session.
@@ -206,6 +225,10 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
+    try {
+      const saved = cleanTurns(await $.store.get(HISTORY_KEY))
+      await update($, history, () => saved)
+    } catch {}
     await $.command.register({ name: 'agents-pane', description: 'Open the agents and files pane' })
     ticker?.cancel()
     ticker = await $.clock.every(2000, async () => {
@@ -226,7 +249,19 @@ export const register: Register = on => {
 
   // Open the pane at the first spawn, then keep the ledger current on each change.
   on('agent.spawn', async ($, e, next) => {
+    // Counted when it starts, so a spawn that runs to its end before it answers still counts in its turn.
+    try {
+      const isReviewer = roleOf(e.subagentType) === 'reviewer'
+      await live($, t => ({ ...t, subs: t.subs + 1, reviewers: t.reviewers + (isReviewer ? 1 : 0) }))
+    } catch {}
     const result = await next(e)
+    try {
+      const id = result.agentId
+      if (typeof id === 'string' && id !== '') {
+        const brief = briefOf(typeof e.prompt === 'string' ? e.prompt : '')
+        await lane($, id, l => ({ ...l, brief, type: e.subagentType ?? l.type }))
+      }
+    } catch {}
     try {
       if (!isOpened) {
         isOpened = true
@@ -257,6 +292,13 @@ export const register: Register = on => {
     const ran = await next(e)
     try {
       if (isFile) await trackFile($, e.tool, args, path, agent, ran)
+      if (!failed(ran)) {
+        const sk = skillLoad(e.tool, args)
+        if (sk !== null) {
+          await live($, t => ({ ...t, skills: addSkill(t.skills, sk) }))
+          await lane($, e.agentId ?? 'main', l => ({ ...l, skills: addSkill(l.skills, sk) }))
+        }
+      }
       const command = e.tool === 'Bash' && typeof args.command === 'string' ? args.command.trim() : ''
       if (command !== '' && !failed(ran) && COMMIT.test(command)) await update($, files, list => commit(list))
     } catch {}
@@ -264,8 +306,31 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId !== undefined) await refresh($).catch(() => {})
+    await refresh($).catch(() => {})
+    if (e.agentId === undefined) {
+      try {
+        const id = await $.session.id().catch(() => '')
+        const startUsd = (await read($, ledger)).sessionUsd
+        const fresh: LiveTurn = { startedAt: Date.now(), startUsd, calls: 0, out: 0, subs: 0, reviewers: 0, breaks: 0, skills: [] }
+        // A new session id (/clear) starts the session's turns and lanes over.
+        await update($, metrics, m => ({ ...(id !== '' && m.sessionId !== id ? EMPTY_METRICS : m), sessionId: id !== '' ? id : m.sessionId, live: fresh }))
+      } catch {}
+    }
     return next(e)
+  })
+
+  // Each model reply of the main conversation and of every subagent: one call, its output tokens, a cache break.
+  on('turn.step', async function* ($, e, next) {
+    const response = yield* next(e)
+    try {
+      const u = response.usage
+      if (u !== null && u !== undefined) {
+        const out = typeof u.output_tokens === 'number' ? u.output_tokens : 0
+        const isBreak = isCacheBreak(u)
+        await live($, t => ({ ...t, calls: t.calls + 1, out: t.out + out, breaks: t.breaks + (isBreak ? 1 : 0) }))
+      }
+    } catch {}
+    return response
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -280,6 +345,25 @@ export const register: Register = on => {
     } catch {}
     // Each step on its own: a failed refresh must not stop this turn's record.
     await refresh($).catch(() => {})
+    try {
+      if (e.agentId !== undefined) {
+        // A subagent's last text: a review counts its MAJOR and MINOR lines.
+        if (typeof e.answer === 'string' && e.answer !== '') {
+          const v = verdictOf(e.answer)
+          await lane($, e.agentId, l => ({ ...l, major: v.major, minor: v.minor }))
+        }
+      } else {
+        const m = await read($, metrics)
+        if (m.live !== null) {
+          const rec = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
+          const fix = fixRounds(m.live.reviewers)
+          await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: cur.turns.length + 1, fix }] }))
+          const list = pushTurn(await read($, history), rec)
+          await update($, history, () => list)
+          await $.store.set(HISTORY_KEY, list)
+        }
+      }
+    } catch {}
     // From a timer, so the turn end never waits for the disk. The token-log hook reads the file when it
     // pushes, in the background, so this turn's figures are there in time.
     try {
@@ -310,6 +394,8 @@ export const register: Register = on => {
     const fileList = await read($, files)
     const hidden = new Set(await read($, hiddenRoles))
     const open = await read($, openFile)
+    const met = await read($, metrics)
+    const stored = await read($, history)
 
     // The whole session: the main conversation beside the subagents. The main cost is the session's /cost
     // total less the subagents', so it also holds mods' own model calls.
@@ -352,6 +438,117 @@ export const register: Register = on => {
         )}
       </Box>
     )
+
+    // ---- Baseline: this turn and this session next to the median and p90 of the stored turns. ----
+    const base = baselineOf(stored)
+    const liveT = met.live
+    const usdNow = (start: number | null) => (start === null || l.sessionUsd === null ? null : Math.max(0, l.sessionUsd - start))
+    const thisTurn = liveT
+      ? { calls: liveT.calls, out: liveT.out, usd: usdNow(liveT.startUsd), fix: fixRounds(liveT.reviewers) }
+      : met.turns.length > 0
+        ? { ...(met.turns[met.turns.length - 1] as Metrics['turns'][number]) }
+        : null
+    const sumUsd = [...met.turns.map(t => t.usd), ...(liveT ? [usdNow(liveT.startUsd)] : [])]
+    const session = {
+      calls: met.turns.reduce((n, t) => n + t.calls, 0) + (liveT?.calls ?? 0),
+      out: met.turns.reduce((n, t) => n + t.out, 0) + (liveT?.out ?? 0),
+      // A session cost only when every turn has one.
+      usd: sumUsd.length > 0 && sumUsd.every(x => x !== null) ? sumUsd.reduce<number>((n, x) => n + (x ?? 0), 0) : null,
+    }
+    const usdCell = (x: number | null) => (x === null ? 'n/a' : usdText(x))
+    const cell = (key: string, text: string, props: Record<string, string | boolean> = {}) => (
+      <Box key={key} width={8} flexShrink={0} justifyContent="flex-end">
+        <Text tabular wrap="clip" {...props}>
+          {text}
+        </Text>
+      </Box>
+    )
+    const baseRow = (key: string, label: string, turn: string, sess: string, med: string, p90: string, flag: boolean) => (
+      <Box key={key} flexDirection="row" flexWrap="nowrap">
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Text dimColor size="footnote" wrap="end" maxLines={1}>
+            {label}
+          </Text>
+        </Box>
+        {cell('t', turn, flag ? { color: AMBER, weight: 'semibold' } : { weight: 'semibold' })}
+        {cell('s', sess)}
+        {cell('m', med, { dimColor: true })}
+        {cell('p', p90, { dimColor: true })}
+      </Box>
+    )
+    const dash = (x: number | null | undefined, f: (n: number) => string) => (x === null || x === undefined ? '–' : f(x))
+    const baselineBlock = (
+      <Box key="baseline" flexDirection="column" paddingX={1}>
+        <Text dimColor size="caption" weight="semibold" wrap="end" maxLines={1}>
+          BASELINE · {base.label}
+        </Text>
+        {baseRow('h', '', 'turn', 'session', 'median', 'p90', false)}
+        {baseRow('calls', 'API calls', dash(thisTurn?.calls, num), num(session.calls), num(base.calls.median), num(base.calls.p90), thisTurn !== null && base.calls.p90 !== null && thisTurn.calls > base.calls.p90)}
+        {baseRow('out', 'output tokens', dash(thisTurn?.out, tokensText), tokensText(session.out), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), thisTurn !== null && base.out.p90 !== null && thisTurn.out > base.out.p90)}
+        {baseRow('usd', 'cost (est.)', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(session.usd), usdCell(base.usd.median), usdCell(base.usd.p90), false)}
+        <Text dimColor size="footnote" tabular wrap="end" maxLines={1}>
+          Fix rounds {thisTurn?.fix ?? 0}
+        </Text>
+      </Box>
+    )
+
+    // ---- Turn history: one row per turn of this session; amber over p90 in calls or output tokens. ----
+    const histRows = [
+      ...met.turns.map(t => ({ key: `n${t.n}`, n: String(t.n), ms: t.ms, calls: t.calls, out: t.out, usd: t.usd, breaks: t.breaks })),
+      ...(liveT ? [{ key: 'live', n: `${met.turns.length + 1}●`, ms: Math.max(0, now - liveT.startedAt), calls: liveT.calls, out: liveT.out, usd: usdNow(liveT.startUsd), breaks: liveT.breaks }] : []),
+    ].slice(-30)
+    const historyBlock = (
+      <Box key="history" flexDirection="column" paddingX={1}>
+        <Text dimColor size="caption" weight="semibold">
+          TURNS · this session
+        </Text>
+        {histRows.length === 0 ? (
+          <Text dimColor size="footnote">
+            No turn finished yet.
+          </Text>
+        ) : (
+          <Box flexDirection="row" flexWrap="nowrap">
+            {['#', 'time', 'calls', 'out', '~$', 'breaks'].map(name => (
+              <Box key={name} flexShrink={0} width={name === '#' ? 4 : 7} justifyContent={name === '#' ? 'flex-start' : 'flex-end'}>
+                <Text dimColor size="caption" wrap="clip">
+                  {name}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        )}
+        {histRows.map(r => {
+          const flag = isOverP90(r.calls, r.out, base)
+          const col = flag ? { color: AMBER } : {}
+          return (
+            <Box key={r.key} flexDirection="row" flexWrap="nowrap">
+              {[r.n, since(r.ms), String(r.calls), tokensText(r.out), r.usd === null ? '–' : usdText(r.usd), String(r.breaks)].map((v, i) => (
+                <Box key={String(i)} flexShrink={0} width={i === 0 ? 4 : 7} justifyContent={i === 0 ? 'flex-start' : 'flex-end'}>
+                  <Text tabular size="footnote" wrap="clip" {...col}>
+                    {v}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+    const learn = [baselineBlock, historyBlock]
+
+    // ---- Lane extras: the brief, a review's verdict and the skills a lane loaded. ----
+    const skillsRow = (key: string, list: readonly SkillLoad[]) =>
+      list.length === 0 ? null : (
+        <Text key={key} size="footnote" wrap="wrap">
+          <Text dimColor>skills </Text>
+          {list.map((x, i) => (
+            <Text key={`${x.name}-${x.method}`} {...(x.method === 'slice' ? { color: AMBER } : { dimColor: false })}>
+              {i > 0 ? ' · ' : ''}
+              {x.name} ({x.method})
+            </Text>
+          ))}
+        </Text>
+      )
 
     // ---- Files: one row per file in each agent's lane; a press opens its diff under it. ----
     const GLYPH = { read: '○', changed: '●', committed: '✔' } as const
@@ -492,6 +689,7 @@ export const register: Register = on => {
             {filesOf('main').length} files
           </Text>
         </Box>
+        {skillsRow('skills-main', met.lanes.main?.skills ?? [])}
         {mainFiles.length > 0 ? (
           mainFiles
         ) : (
@@ -505,6 +703,7 @@ export const register: Register = on => {
     if (all.length === 0) {
       return (
         <Box flexDirection="column" paddingY={1} rowGap={1}>
+          {learn}
           {sessionBlock}
           {chips}
           {mainLane}
@@ -589,6 +788,9 @@ export const register: Register = on => {
       const t = a.tokens
       const total = t.input + t.output + t.cacheRead + t.cacheWrite
       const label = (a.label.split('\n')[0] ?? '').trim()
+      const info = met.lanes[a.id]
+      const rs = resultState(a.status, info?.major ?? null)
+      const isReview = roleOf(a.type) === 'reviewer' && info?.major !== null && info?.major !== undefined
       return (
         <Box key={a.id} flexDirection="column" borderStyle="round" borderColor={color} borderDimColor={!isLive} paddingX={1}>
           <Box flexDirection="row" flexWrap="nowrap" columnGap={1}>
@@ -617,8 +819,8 @@ export const register: Register = on => {
             <Text {...(isTerminal ? {} : { color: MODEL_HEX[familyOf(a.model)] })} size="footnote" weight="semibold" wrap="clip">
               {shortModel(a.model)}
             </Text>
-            <Text color={st.color} size="footnote" wrap="clip">
-              {st.word}
+            <Text color={rs === 'MAJOR found' ? 'error' : st.color} size="footnote" wrap="clip" {...(rs === 'MAJOR found' ? { weight: 'bold' } : {})}>
+              {rs === 'MAJOR found' ? rs : st.word}
             </Text>
             <Text dimColor size="footnote" tabular wrap="clip">
               {since(runMs(a, now))}
@@ -636,6 +838,17 @@ export const register: Register = on => {
             <Text dimColor> · write </Text>
             {tokensText(t.cacheWrite)}
           </Text>
+          {info !== undefined && info.brief !== '' && (
+            <Text key="brief" dimColor size="footnote" wrap="end" maxLines={2}>
+              {info.brief}
+            </Text>
+          )}
+          {isReview && info !== undefined && (
+            <Text key="verdict" size="footnote" tabular wrap="end" maxLines={1} {...(info.major !== null && info.major > 0 ? { color: AMBER, weight: 'semibold' } : { dimColor: true })}>
+              {verdictText({ major: info.major ?? 0, minor: info.minor ?? 0 })}
+            </Text>
+          )}
+          {skillsRow(`skills-${a.id}`, info?.skills ?? [])}
           {isLive && label !== '' && label !== a.description && (
             <Text italic dimColor size="footnote" wrap="end" maxLines={1}>
               {label}
@@ -651,6 +864,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" rowGap={1}>
+        {learn}
         {sessionBlock}
         {chips}
         <Box flexDirection="column" paddingX={1}>

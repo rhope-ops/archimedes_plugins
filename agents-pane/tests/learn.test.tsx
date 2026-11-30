@@ -1,0 +1,142 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'agents-pane',
+  component: 'Pane',
+  requestId: 'agents-pane',
+  props: { title: 'Agents & files', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+} as const
+
+const usage = (input: number, output: number, cacheWrite = 0) => ({ model: 'claude-sonnet-5-5', input_tokens: input, output_tokens: output, cache_read_input_tokens: 0, cache_creation_input_tokens: cacheWrite })
+const agent = (id: string, type: string, status: string, usd: number) => ({
+  id,
+  description: `Task ${id}`,
+  type,
+  status,
+  kind: 'local_agent',
+  taskStatus: status === 'running' ? 'running' : 'completed',
+  label: `Task ${id}`,
+  startTime: 1,
+  cwd: '/',
+  model: 'claude-sonnet-5-5',
+  tokenCount: 0,
+  tokenSamples: [],
+  usage: [usage(10, 20)],
+  cost: { usd },
+})
+
+type Env = { sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown> }
+
+async function engine($: any, on: any): Promise<Env> {
+  const env: Env = { sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map() }
+  on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('agent.list', () => ({ value: env.list as never }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: env.sessionUsd } } as never }))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: env.store.get(e.key) }))
+  on('store.set', (_: unknown, e: { key: string; value: unknown }) => (env.store.set(e.key, e.value), { value: undefined }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: {} }))
+  on('agent.spawn', (_: unknown, e: { subagentType: string }) => ({ agentId: e.subagentType === 'reviewer' ? 'r1' : 'w1', model: 'sonnet' }) as never)
+  on('turn.step', async function* (_: unknown, e: { turnId: string; index: number }) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], serverToolUses: [], stopReason: 'end_turn', usage: env.stepUsage }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  return env
+}
+
+const step = async ($: any, agentId?: string) => {
+  for await (const _ of $.turn.step({ turnId: 'x', index: 0, model: 'claude-sonnet-5-5', messageCount: 1, ...(agentId ? { agentId } : {}) })) {
+    // drain the stream
+  }
+}
+
+async function texts($: any, surface: 'desktop' | 'terminal' = 'desktop'): Promise<string[]> {
+  const ui = await $.ui.mount({ ...PANE, surface })
+  const out = (await ui.findAll({ type: 'Text' })).map((t: { text?: string }) => t.text ?? '')
+  await ui.unmount()
+  return out
+}
+
+test('a turn counts replies of main and subagents, output tokens, cache breaks and cost; one record is stored', async ($, on) => {
+  const env = await engine($, on)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Fix the totals\nin the pane', description: 'Fix', subagentType: 'worker' } as never)
+  await step($)
+  await step($, 'w1')
+  env.stepUsage = usage(60_000, 70, 40_001)
+  await step($)
+  env.sessionUsd = 1.75
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 61_000, isAborted: false })
+  const saved = env.store.get('turn-history') as Record<string, unknown>[]
+  expect(saved.length).toBe(1)
+  expect(saved[0]).toMatchObject({ ms: 61_000, calls: 3, out: 170, usd: 0.75, subs: 1, breaks: 1, skills: [] })
+  const all = (await texts($)).join('\n')
+  expect(all).toContain('seed (week of 2026-11-23)')
+  expect(all).toContain('TURNS · this session')
+  // History row: number, time, calls, output, cost, breaks.
+  expect(await texts($)).toEqual(expect.arrayContaining(['1', '1m01s', '3', '170', '$0.75']))
+})
+
+test('a turn over p90 shows amber in the history', async ($, on) => {
+  const env = await engine($, on)
+  env.stepUsage = usage(10, 38_001)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await step($)
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 1000, isAborted: false })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const all = await ui.findAll({ type: 'Text', text: '38.0k' })
+  await ui.unmount()
+  // The history row is amber; the p90 cell of the baseline is not.
+  expect(all.map((t: { props?: { color?: string } }) => t.props?.color)).toContain('warning')
+})
+
+test('history of earlier sessions loads from the store', async ($, on) => {
+  const env: Env = { sessionUsd: 0, list: [], stepUsage: null, store: new Map() }
+  env.store.set('turn-history', Array.from({ length: 20 }, () => ({ at: 1, ms: 1, calls: 5, out: 1000, usd: 0.2, subs: 0, skills: [], breaks: 0 })))
+  on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 's' }))
+  on('agent.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [] } as never }))
+  on('store.get', (_: unknown, e: { key: string }) => ({ value: env.store.get(e.key) }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const all = (await texts($)).join('\n')
+  expect(all).toContain('stored · 20 turns')
+  expect(all).not.toContain('seed')
+})
+
+test('reviewer lane: brief, verdict, fix rounds, skills with method; MAJOR found state', async ($, on) => {
+  const env = await engine($, on)
+  env.list = [agent('w1', 'worker', 'completed', 0.1), agent('r1', 'reviewer', 'completed', 0.2)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Build the thing\nsecond line\nthird line', description: 'Build', subagentType: 'worker' } as never)
+  await $.agent.spawn({ prompt: 'Review the diff', description: 'Review', subagentType: 'reviewer' } as never)
+  await $.agent.spawn({ prompt: 'Review again', description: 'Review 2', subagentType: 'reviewer' } as never)
+  await $.tool.call({ tool: 'Skill', skill: 'verify', agentId: 'w1' })
+  await $.tool.call({ tool: 'Bash', command: 'sed -n 1,20p .claude/skills/deliver/SKILL.md', agentId: 'r1' })
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: 'MAJOR: guard gone\nMINOR: typo\nMINOR: name\nok', durationMs: 5, isAborted: false })
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const t = await texts($, surface)
+    const all = t.join('\n')
+    expect(all).toContain('Build the thing / second line')
+    expect(all).not.toContain('third line')
+    expect(t).toContain('MAJOR 1 · MINOR 2')
+    expect(t).toContain('MAJOR found')
+    expect(all).toContain('verify (tool)')
+    expect(all).toContain('deliver (slice)')
+    expect(all).toContain('Fix rounds 1')
+  }
+  // The slice is amber.
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const slices = await ui.findAll({ type: 'Text', text: /deliver \(slice\)/ })
+  expect(slices.map((t: { props?: { color?: string } }) => t.props?.color)).toContain('warning')
+  const tools = await ui.findAll({ type: 'Text', text: /verify \(tool\)/ })
+  expect(tools.map((t: { props?: { color?: string } }) => t.props?.color)).not.toContain('warning')
+  await ui.unmount()
+})

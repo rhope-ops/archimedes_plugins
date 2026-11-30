@@ -4,8 +4,8 @@ Personal Claude Code mods that show what Claude does now: progress, subagents, a
 
 | Mod | What it shows | Command |
 |---|---|---|
-| task-progress | One row above the prompt: a spinner and the clock, the goal (the task in progress, else a short Haiku summary of your prompt), then the estimated percent done and time left (`54% · ~2m left`). On desktop and phones the row itself is the bar: a soft tint fills its background from the left, with a brighter edge where the fill ends, and a faint glow drifts across while there is no estimate yet. The color shows the state: slate while there is no estimate, blue while running with one, amber when done slower or faster than the first estimate (more than 1.25×), green when done on target, red when stopped or failed. It redraws every 150 ms and never moves back inside a turn. It never shows 100% until the turn is done. Terminal: the same row with a block-character bar | `/progress` shows or hides it |
-| agents-pane | A side pane, "Agents & files": the session (main conversation, subagents and the total, in tokens and cost, and the `/usage` plan limits), the subagent totals and a cost-share bar, then role chips (press one to hide or show that role), then a lane per agent: the main conversation first, then each subagent, its border in its role color, with its task, cost, role tag (and its type when the type says more), the model in its family color on the desktop (fable gold, opus copper, sonnet steel blue, haiku olive; bold in the terminal), the status word in its status color, run time, and one token row (total, in, out, cache read, write) that ends with … when the pane is narrow. Under each lane, the files that agent touched: ○ read, ● changed, ✔ committed, ◐ in use now, with +added −removed lines. Press a file to open its diff: removed and added lines with line numbers, the changed words marked. Diffs are capped (20 changes per file, 40 lines per change, 300 files). Costs are Claude Code's own estimate, the same as `/cost`. At each turn end it saves those figures and limits (no task text) to `~/.claude/token-log/cost/<session>.json`, for the token-log Stop hook to push; `TOKEN_LOG=off` stops it | `/agents-pane` |
+| task-progress | One row above the prompt: a spinner and the clock, the goal, then the estimated percent done and time left with its basis (`54% · ~2m left · plan 2`). The goal is `step 2 of 5 · <task in progress>` when the task list has tasks, else a short Haiku summary of your prompt. On desktop and phones the row itself is the bar: a soft tint fills its background from the left, with a brighter edge where the fill ends, and a faint glow drifts across while there is no estimate yet. The color shows the state: slate while there is no estimate, blue while running with one, amber when done slower or faster than the first estimate (more than 1.25×), green when done on target, red when stopped or failed. It redraws every 150 ms and never moves back inside a turn. It never shows 100% until the turn is done. It keeps one small record of each finished turn between sessions (the guess, the real length, the task count; the newest 50), to correct the guess. Terminal: the same row with a block-character bar | `/progress` shows or hides it |
+| agents-pane | A side pane, "Agents & files": the session (main conversation, subagents and the total, in tokens and cost, and the `/usage` plan limits), the subagent totals and a cost-share bar, then role chips (press one to hide or show that role), then a lane per agent: the main conversation first, then each subagent, its border in its role color, with its task, cost, role tag (and its type when the type says more), the model in its family color on the desktop (fable gold, opus copper, sonnet steel blue, haiku olive; bold in the terminal), the status word in its status color, run time, and one token row (total, in, out, cache read, write) that ends with … when the pane is narrow. Under each lane, the files that agent touched: ○ read, ● changed, ✔ committed, ◐ in use now, with +added −removed lines. Press a file to open its diff: removed and added lines with line numbers, the changed words marked. Diffs are capped (20 changes per file, 40 lines per change, 300 files). Costs are Claude Code's own estimate, the same as `/cost`. On top of the pane, a learning view: a baseline block, a history of this session's turns, and for each lane its brief, its review verdict and the skills it loaded (see "What the pane measures"). It keeps one record of each finished turn between sessions (the newest 200). At each turn end it saves those figures and limits (no task text) to `~/.claude/token-log/cost/<session>.json`, for the token-log Stop hook to push; `TOKEN_LOG=off` stops it | `/agents-pane` |
 | advisor-watch | Counts advisor calls, for this session and all sessions. Nothing on screen: the task-progress band shows the live count | `/advisor-stats` |
 | cache-tax | A row above the prompt before the prompt cache goes cold (5 min before for the 1-hour cache, 1 min before for the 5-minute cache), and a red row after | none |
 
@@ -22,13 +22,42 @@ Costs are estimates from Claude Code (the same as `/cost`), not a bill. On a sub
 Two sources, best first. Both are rough; expect them to be wrong by a wide margin.
 
 1. **The task list** (TaskCreate, TaskUpdate or TodoWrite): once at least 1 task is done in this turn, time per done task × tasks left.
-2. **A guess from the prompt**: before any task is done, the model's guess of the whole turn's length (see the goal call below). Time left is the guess minus the clock. A turn that runs past its guess keeps a floor of time left that grows with the clock, so the percent creeps toward the end and stays under about 90% until the turn is done. A prompt shorter than 12 characters ("yes") gets no guess, and the meter sweeps until a task is done.
+2. **A guess from the prompt**: before any task is done, the model's guess of the whole turn's length (see the goal call below), corrected by the stored turns (see "How the guess is corrected"). Time left is the guess minus the clock. A turn that runs past its guess keeps a floor of time left that grows with the clock, so the percent creeps toward the end and stays under about 90% until the turn is done. A prompt shorter than 12 characters ("yes") gets no guess, and the meter sweeps until a task is done.
 
-Nothing is stored between sessions.
+The band shows the basis after the time left: `plan 2` (2 tasks done in this turn), `guess` (the raw guess) or `guess cal 7` (the guess corrected by 7 stored turns).
+
+### How the guess is corrected
+
+1. At the end of each turn that ends with an answer, the mod stores one record: the guess in seconds, the real length in seconds, and the number of tasks. It keeps the newest 50 records.
+2. A record with no guess does not count as a sample.
+3. When 5 or more records have a guess, the mod multiplies the new guess by the median of (real length ÷ guess) over those records.
+4. With fewer than 5 samples, the mod uses the raw guess.
+5. An estimate from the task list (1 task or more done in this turn) always wins.
 
 ### The goal line
 
-At the start of each turn with a prompt of 12 characters or more, the mod asks Haiku (low effort, one small call, about $0.001) for a 3 to 7 word goal and a guess of the turn's length in seconds (one small call per turn, billed like any other Haiku request and counted in `/cost`). Your prompt text goes only into that call. The answer is kept in the session's state only. A shorter prompt ("yes", "go on") keeps the goal of the turn before. When a task is in progress (TaskUpdate or TodoWrite), its name shows instead.
+At the start of each turn with a prompt of 12 characters or more, the mod asks Haiku (low effort, one small call, about $0.001) for a 3 to 7 word goal and a guess of the turn's length in seconds (one small call per turn, billed like any other Haiku request and counted in `/cost`). Your prompt text goes only into that call. The answer is kept in the session's state only. A shorter prompt ("yes", "go on") keeps the goal of the turn before. When the task list has tasks (TaskCreate, TaskUpdate or TodoWrite), the goal line shows `step <n> of <total> · <task in progress>`. The number n is the tasks done plus 1, never more than the total. With no task in progress, the summary follows the step count.
+
+## What the pane measures
+
+The pane has a baseline block at the top. Each number is Claude Code's own data; the mod does not guess any of them. A number that Claude Code does not give shows as `n/a` or `–`.
+
+- **Turn**: one prompt of yours and everything that runs until the answer ends.
+- **API calls**: the model replies in the turn, from the main conversation and all subagents. Source: each model step of the turn.
+- **Output tokens**: the output tokens of those replies.
+- **Cost (est.)**: the change of the session's `/cost` estimate from the start to the end of the turn. It is `n/a` when Claude Code has no estimate.
+- **Cache break**: one model reply where input tokens plus cache-write tokens are more than 100,000. The turn row shows the count.
+- **Session**: the sum of all turns of this session, with the turn that runs now.
+- **Median and p90**: the middle value and the 90th percentile (nearest rank) of the stored turns. The mod stores the newest 200 turns between sessions. With fewer than 20 stored turns, it shows a seed instead, labeled `seed (week of 2026-11-23)`: median 7 calls and 3,400 output tokens; p90 53 calls and 38,000 output tokens; cost `n/a`.
+- **Turn history**: one row for each turn of this session: number, length, calls, output tokens, cost and cache breaks. A row is amber when its calls or its output tokens are more than p90.
+- **Fix rounds**: the reviewer agents started in the turn, minus the first one.
+- **Review verdict**: for a lane with the reviewer role, the number of lines of its last text that contain the word MAJOR and the number that contain the word MINOR (`MAJOR 1 · MINOR 2`). A lane with a MAJOR line shows the state `MAJOR found`.
+- **Brief**: the first 2 lines of the prompt that started the agent, at most 160 characters.
+- **Result state**: `running`, `done`, `failed` or `MAJOR found`.
+- **Skills of a lane**: each skill that the agent loaded, with the method. `tool`: the Skill tool. `read`: a Read of a SKILL.md file. `slice`: a shell command that shows part of a SKILL.md file (grep, sed, head, tail, cat or awk). A slice is amber, because a part of a skill can miss steps.
+
+The stored records hold numbers and skill names only. They hold no prompt text and no file text.
+
 
 
 ## Install on your computer

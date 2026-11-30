@@ -1,0 +1,116 @@
+import { expect, test } from 'claude-code/testing'
+
+import {
+  SEED,
+  addSkill,
+  baselineOf,
+  briefOf,
+  cleanTurns,
+  countWord,
+  fixRounds,
+  isCacheBreak,
+  isOverP90,
+  median,
+  percentile,
+  pushTurn,
+  recordOf,
+  resultState,
+  skillLoad,
+  verdictOf,
+} from '../hooks/metrics'
+import type { TurnRec } from '../types'
+
+const rec = (calls: number, out: number, usd: number | null = null): TurnRec => ({ at: 1, ms: 1000, calls, out, usd, subs: 0, skills: [], breaks: 0 })
+
+test('median and p90 (nearest rank)', async () => {
+  expect(median([5, 1, 3])).toBe(3)
+  expect(median([1, 2, 3, 4])).toBe(2.5)
+  expect(median([])).toBeNull()
+  const ten = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  expect(percentile(ten, 90)).toBe(9)
+  expect(percentile([7], 90)).toBe(7)
+  expect(percentile([], 90)).toBeNull()
+})
+
+test('baseline: the seed until 20 turns are stored, then the stored median and p90', async () => {
+  const few = Array.from({ length: 19 }, (_, i) => rec(i, i * 10))
+  expect(baselineOf(few)).toMatchObject({ source: 'seed', label: 'seed (week of 2026-11-23)', calls: { median: 7, p90: 53 }, out: { median: 3400, p90: 38000 } })
+  expect(SEED.usd).toEqual({ median: null, p90: null })
+  const many = Array.from({ length: 20 }, (_, i) => rec(i + 1, (i + 1) * 100, i < 10 ? null : 1))
+  const b = baselineOf(many)
+  expect(b.source).toBe('stored')
+  expect(b.calls).toEqual({ median: 10.5, p90: 18 })
+  expect(b.out.p90).toBe(1800)
+  // Turns with no cost are left out of the cost figures, never taken as 0.
+  expect(b.usd).toEqual({ median: 1, p90: 1 })
+  expect(baselineOf(Array.from({ length: 20 }, () => rec(1, 1))).usd).toEqual({ median: null, p90: null })
+})
+
+test('amber over p90 in calls or in output tokens', async () => {
+  expect(isOverP90(54, 10, SEED)).toBe(true)
+  expect(isOverP90(10, 38_001, SEED)).toBe(true)
+  expect(isOverP90(53, 38_000, SEED)).toBe(false)
+})
+
+test('cache break: input plus cache writes over 100,000', async () => {
+  expect(isCacheBreak({ input_tokens: 60_000, cache_creation_input_tokens: 40_001 })).toBe(true)
+  expect(isCacheBreak({ input_tokens: 60_000, cache_creation_input_tokens: 40_000 })).toBe(false)
+  // Cache reads do not count.
+  expect(isCacheBreak({ input_tokens: 10, cache_creation_input_tokens: 0 })).toBe(false)
+  expect(isCacheBreak(null)).toBe(false)
+})
+
+test('verdict: lines with the exact word MAJOR and MINOR', async () => {
+  const text = ['Review of the diff', 'MAJOR: the guard is gone', 'MINOR: a typo', 'MINOR: a name', 'No major issue with the rest', 'MAJORITY agrees', 'MAJOR and MAJOR on one line'].join('\n')
+  expect(verdictOf(text)).toEqual({ major: 2, minor: 2 })
+  expect(countWord('', 'MAJOR')).toBe(0)
+  expect(fixRounds(0)).toBe(0)
+  expect(fixRounds(1)).toBe(0)
+  expect(fixRounds(3)).toBe(2)
+})
+
+test('skill load method: tool, read, slice', async () => {
+  expect(skillLoad('Skill', { skill: 'verify' })).toEqual({ name: 'verify', method: 'tool' })
+  expect(skillLoad('Read', { file_path: '/r/.claude/skills/deliver/SKILL.md' })).toEqual({ name: 'deliver', method: 'read' })
+  expect(skillLoad('Read', { file_path: '/r/src/app.ts' })).toBeNull()
+  for (const cmd of ['sed -n 1,40p .claude/skills/deliver/SKILL.md', 'grep -n x .claude/skills/deliver/SKILL.md', 'head -20 .claude/skills/deliver/SKILL.md', 'tail -5 skills/deliver/SKILL.md', 'cat skills/deliver/SKILL.md', "awk 'NR<9' skills/deliver/SKILL.md"]) {
+    expect(skillLoad('Bash', { command: cmd })).toEqual({ name: 'deliver', method: 'slice' })
+  }
+  expect(skillLoad('Bash', { command: 'ls skills/deliver/SKILL.md' })).toBeNull()
+  expect(skillLoad('Bash', { command: 'npm test' })).toBeNull()
+  expect(skillLoad('Edit', { file_path: '/a/skills/x/SKILL.md' })).toBeNull()
+  expect(addSkill([{ name: 'a', method: 'tool' }], { name: 'a', method: 'tool' })).toEqual([{ name: 'a', method: 'tool' }])
+  expect(addSkill([{ name: 'a', method: 'tool' }], { name: 'a', method: 'slice' }).length).toBe(2)
+})
+
+test('brief: first 2 non-empty lines, at most 160 characters', async () => {
+  expect(briefOf('\nFix the totals\n\nin the pane\nthird line')).toBe('Fix the totals / in the pane')
+  const long = briefOf('x'.repeat(300))
+  expect(long.length).toBe(160)
+  expect(long.endsWith('…')).toBe(true)
+  expect(briefOf('')).toBe('')
+})
+
+test('result state: running, done, failed, MAJOR found', async () => {
+  expect(resultState('running', null)).toBe('running')
+  expect(resultState('pending', null)).toBe('running')
+  expect(resultState('completed', 0)).toBe('done')
+  expect(resultState('ended', null)).toBe('done')
+  expect(resultState('failed', null)).toBe('failed')
+  expect(resultState('killed', null)).toBe('failed')
+  expect(resultState('completed', 2)).toBe('MAJOR found')
+  expect(resultState('running', 2)).toBe('running')
+})
+
+test('turn records: cost is the session cost change; newest 200; bad stored values dropped', async () => {
+  const live = { startedAt: 0, startUsd: 1, calls: 4, out: 90, subs: 1, reviewers: 0, breaks: 1, skills: [] }
+  expect(recordOf(live, 61_400, 1.5, 9)).toEqual({ at: 9, ms: 61_400, calls: 4, out: 90, usd: 0.5, subs: 1, skills: [], breaks: 1 })
+  expect(recordOf(live, 1000, null, 9).usd).toBeNull()
+  expect(recordOf({ ...live, startUsd: null }, 1000, 2, 9).usd).toBeNull()
+  let list: TurnRec[] = []
+  for (let i = 0; i < 210; i++) list = pushTurn(list, rec(i, 0))
+  expect(list.length).toBe(200)
+  expect(list[0]?.calls).toBe(10)
+  expect(cleanTurns('x')).toEqual([])
+  expect(cleanTurns([rec(1, 2), { at: 'x' }, null]).length).toBe(1)
+})
