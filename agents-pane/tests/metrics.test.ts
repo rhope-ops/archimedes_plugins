@@ -65,6 +65,14 @@ test('verdict: only the last VERDICT line counts', async () => {
   expect(verdictOf('text\n`VERDICT: MAJOR 0 · MINOR 5`\n')).toEqual({ major: 0, minor: 5 })
   expect(verdictOf('VERDICT: MAJOR 3 | MINOR 4')).toEqual({ major: 3, minor: 4 })
   expect(verdictOf('VERDICT: MAJOR 3, MINOR 4')).toEqual({ major: 3, minor: 4 })
+  // Trailing text: a period, bold, spaces.
+  expect(verdictOf('VERDICT: MAJOR 2 · MINOR 1.')).toEqual({ major: 2, minor: 1 })
+  expect(verdictOf('**VERDICT: MAJOR 2 · MINOR 1**')).toEqual({ major: 2, minor: 1 })
+  expect(verdictOf('**VERDICT:** MAJOR 0 · MINOR 4')).toEqual({ major: 0, minor: 4 })
+  expect(verdictOf('VERDICT: MAJOR 5 · MINOR 6   ')).toEqual({ major: 5, minor: 6 })
+  // Still a whole line with both numbers.
+  expect(verdictOf('VERDICT: MAJOR 2')).toEqual({ major: null, minor: null })
+  expect(verdictOf('Total VERDICT: MAJOR 2 · MINOR 1')).toEqual({ major: null, minor: null })
   // The last of two lines wins.
   expect(verdictOf('VERDICT: MAJOR 9 · MINOR 9\nmore\nVERDICT: MAJOR 1 · MINOR 0')).toEqual({ major: 1, minor: 0 })
   // No line: unknown, whatever the text says.

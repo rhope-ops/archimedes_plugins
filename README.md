@@ -39,6 +39,7 @@ The band shows the basis after the time left: `plan 2` (2 tasks done in this tur
 5. An estimate from the task list (1 task or more done in this turn) always wins.
 6. task-progress stores only turns that ended with an answer, because only those give a true length. The pane stores every turn, because the spend of a stopped turn is real.
 7. A turn that continues after a notification keeps one record: the later record replaces the earlier one.
+8. The stored length of a continued turn leaves out the idle time between its end and its continuation. The band clock still shows the whole span.
 
 ### The goal line
 
@@ -62,7 +63,7 @@ The pane has a baseline block at the top. Each number is Claude Code's own data;
 - **Result state**: `running`, `done`, `failed` or `MAJOR found`.
 - **Skills of a lane**: each skill that the agent loaded, with the method. `tool`: the Skill tool. `read`: a Read of a SKILL.md file. `slice`: a shell command that shows part of a SKILL.md file (grep, sed, head, tail, cat or awk). A slice is amber, because a part of a skill can miss steps.
 
-- **Review verdict, how it is read**: the verdict comes only from the last line of the reviewer's final text that has this form: `VERDICT: MAJOR <n> · MINOR <m>` (backticks around the line, and `|` or `,` in place of `·`, are accepted). With no such line, the pane hides the verdict and never shows `MAJOR found`. Only an agent with the reviewer role gets a verdict.
+- **Review verdict, how it is read**: the verdict comes only from the last line of the reviewer's final text that has this form: `VERDICT: MAJOR <n> · MINOR <m>` (backticks or bold marks around the line, a trailing period, trailing spaces, and `|` or `,` in place of `·`, are accepted). With no such line, the pane hides the verdict and never shows `MAJOR found`. Only an agent with the reviewer role gets a verdict.
 - **Cost record for the token log**: at each turn end the pane writes the `/cost` record (version 1, all older keys unchanged). It has one more key, `turns`: the newest 200 turns of the session, each as `{"started_at": "2026-11-30T15:00:00.000Z", "ended_at": "2026-11-30T15:01:01.000Z", "usd": 0.5}`. `started_at` is the moment the pane read the `/cost` estimate at the start of the turn. The `usd` value is the change of the session `/cost` estimate over the turn. A turn with no cost is left out.
 
 The stored records hold numbers and skill names only. They hold no prompt text and no file text.

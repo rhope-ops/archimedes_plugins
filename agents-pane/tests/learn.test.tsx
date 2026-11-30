@@ -175,3 +175,23 @@ test('the /cost record keeps its old keys and adds turns: started_at, ended_at, 
   expect(Date.parse(r.turns[0].started_at)).toBeLessThanOrEqual(after)
   expect(r.turns[0].started_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/)
 })
+
+test('a reviewer with MAJOR 0 is done; a reviewer with no VERDICT line shows no verdict', async ($, on) => {
+  const env = await engine($, on)
+  env.list = [agent('r1', 'reviewer', 'completed', 0.2)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Review', description: 'Review', subagentType: 'reviewer' } as never)
+  await $.turn.complete({ turnId: 'r', agentId: 'r1', reason: 'answer', answer: 'No MAJOR findings.\nVERDICT: MAJOR 0 · MINOR 3', durationMs: 5, isAborted: false })
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const t = await texts($, surface)
+    expect(t).toContain('MAJOR 0 · MINOR 3')
+    expect(t).toContain('done')
+    expect(t).not.toContain('MAJOR found')
+  }
+  // A second turn: the same lane ends with no VERDICT line.
+  await $.turn.complete({ turnId: 'r2', agentId: 'r1', reason: 'answer', answer: '**MAJOR**\n1. a\n2. b\nMAJOR MAJOR', durationMs: 5, isAborted: false })
+  const t = await texts($)
+  expect(t.join('\n')).not.toContain('MINOR')
+  expect(t).toContain('done')
+  expect(t).not.toContain('MAJOR found')
+})

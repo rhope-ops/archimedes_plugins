@@ -25,7 +25,7 @@ import type { Change } from './tasks'
 
 // Change a tag when its value's fields change: it declines what an older version stored.
 const progress = atom({ plugin: 'task-progress', key: 'progress' } as const, null, {
-  shape: 'progress-8',
+  shape: 'progress-9',
 })
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [], { shape: 'tasks-3' })
 const now = atom({ plugin: 'task-progress', key: 'now' } as const, 0)
@@ -242,7 +242,9 @@ export const register: Register = on => {
       const isContinued = old !== null && (old.isRunning || (isNotice && old.endedAt > 0 && t - old.endedAt < CONTINUE_MS))
       await update($, now, () => t)
       if (isContinued) {
-        await patch($, p => ({ ...p, turnId: e.turnId, isRunning: true, endedAt: 0, outcome: '' }))
+        // The idle time between the end and this continuation is left out of the stored record.
+        const gap = old.isRunning ? 0 : Math.max(0, t - old.endedAt)
+        await patch($, p => ({ ...p, turnId: e.turnId, isRunning: true, endedAt: 0, outcome: '', idleMs: p.idleMs + gap }))
         ticker?.cancel()
         ticker = await startTicker($)
         return next(e)
@@ -256,6 +258,7 @@ export const register: Register = on => {
         current: '',
         // A short reply ("yes", "go on") or a notification keeps the goal it continues.
         goal: isShort || isNotice ? (before?.goal ?? '') : '',
+        idleMs: 0,
         prevGoal: before?.goal ?? '',
         promptWords: promptWords(e.text),
         turnId: e.turnId,
@@ -343,7 +346,7 @@ export const register: Register = on => {
       if (e.reason === 'answer' && before !== null && before.isRunning) {
         const rec: EtaRecord = {
           guess: before.guessMs === null ? null : Math.round(before.guessMs / 1000),
-          actual: Math.round(Math.max(0, t - before.startedAt) / 1000),
+          actual: Math.round(Math.max(0, t - before.startedAt - before.idleMs) / 1000),
           tasks: (await read($, tasks)).length,
           startedAt: before.startedAt,
         }

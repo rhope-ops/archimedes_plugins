@@ -400,11 +400,12 @@ test('a continued turn replaces its ETA record, never adds a second one', async 
   await $.turn.start({ text: 'first typed request here', turnId: 't1' })
   env.ms = 30_000
   await $.turn.complete({ turnId: 't1', ...DONE })
+  // 30 s idle, then 30 s more work: the record holds 60 s, not 90 s.
   env.ms = 60_000
   await $.turn.start({ text: '<task-notification>done</task-notification>', turnId: 't2' })
   env.ms = 90_000
   await $.turn.complete({ turnId: 't2', ...DONE })
   const list = store.get('eta-history') as { actual: number }[]
   expect(list.length).toBe(1)
-  expect(list[0]?.actual).toBe(90)
+  expect(list[0]?.actual).toBe(60)
 })

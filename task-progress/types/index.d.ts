@@ -27,6 +27,8 @@ export type Progress = {
   // the prompt. Empty until known. Kept for this session only.
   goal: string
   // The goal of the turn before, and the first 7 words of this turn's prompt: the fallbacks when the model gives no goal.
+  // Idle time between an end and a continuation of the same turn (ms): left out of the stored record.
+  idleMs: number
   prevGoal: string
   promptWords: string
   turnId: string
