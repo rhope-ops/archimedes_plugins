@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metrics, SkillLoad } from '../types'
 import { diff, lineOf } from './diff'
-import { COMMIT, DIFF, MODEL_HEX, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, familyOf, roleOf, shortPath, touch, typeLabel, utf8Bytes } from './files'
+import { COMMIT, DIFF, MODEL_HEX, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, familyOf, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
 import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, resultState, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
@@ -29,6 +29,9 @@ const ledger = atom({ plugin: 'agents-pane', key: 'ledger' } as const, EMPTY, { 
 const files = atom({ plugin: 'agents-pane', key: 'files' } as const, [], { shape: 'files-3' })
 const hiddenRoles = atom({ plugin: 'agents-pane', key: 'hiddenRoles' } as const, [])
 const openFile = atom({ plugin: 'agents-pane', key: 'openFile' } as const, '')
+// The session-wide files card: open or closed (closed at first), and the path whose diff is open in it.
+const filesOpen = atom({ plugin: 'agents-pane', key: 'filesOpen' } as const, false)
+const cardFile = atom({ plugin: 'agents-pane', key: 'cardFile' } as const, '')
 // The learning view: this session's turns, the turn that runs now and each lane's extra data (brief, review
 // verdict, skills). Change the tag when Metrics' fields change.
 const EMPTY_METRICS: Metrics = { sessionId: '', turns: [], live: null, lanes: {} }
@@ -397,6 +400,8 @@ export const register: Register = on => {
     const fileList = await read($, files)
     const hidden = new Set(await read($, hiddenRoles))
     const open = await read($, openFile)
+    const isCardOpen = await read($, filesOpen)
+    const cardKey = await read($, cardFile)
     const met = await read($, metrics)
     const stored = await read($, history)
 
@@ -560,13 +565,14 @@ export const register: Register = on => {
     const GLYPH = { read: '○', changed: '●', committed: '✔' } as const
     const filesOf = (agent: string) =>
       fileList.filter(f => f.agents.includes(agent)).sort((x, y) => y.at - x.at)
-    const diffRows = (f: FileEntry, agent: string) => {
-      const hunks = f.hunks.filter(x => x.agent === agent)
+    // `agent` null: the card, all hunks of the file from every agent.
+    const diffRows = (f: FileEntry, agent: string | null) => {
+      const hunks = f.hunks.filter(x => agent === null || x.agent === agent)
       if (hunks.length === 0) {
         return (
           <Box key={`d-${agent}-${f.path}`} paddingX={1}>
             <Text dimColor size="footnote" wrap="wrap">
-              {(f.by[agent]?.state ?? 'read') === 'read' ? 'Read only. No changes.' : 'Changed. No line diff (the file is too long, or a notebook).'}
+              {(agent === null ? f.state : (f.by[agent]?.state ?? 'read')) === 'read' ? 'Read only. No changes.' : 'Changed. No line diff (the file is too long, or a notebook).'}
             </Text>
           </Box>
         )
@@ -578,7 +584,7 @@ export const register: Register = on => {
             const first = hk.lines.find(x => x.n !== null)?.n
             const head = (
               <Box key={`h${hi}`} flexDirection="row" flexWrap="nowrap" columnGap={1} paddingX={1}>
-                <Text color={roleColor(roleOf(agent === 'main' ? 'main' : l.agents[agent]?.type))}>■</Text>
+                <Text color={roleColor(roleOf(hk.agent === 'main' ? 'main' : l.agents[hk.agent]?.type))}>■</Text>
                 <Text dimColor size="caption" mono wrap="clip" maxLines={1}>
                   {first !== undefined && first !== null ? `line ${first}` : 'change'} · {since(Math.max(0, now - hk.at))} ago
                 </Text>
@@ -659,6 +665,48 @@ export const register: Register = on => {
         )
       })
 
+    // ---- The files card: every file changed in this session, closed at first; a row opens its diff. ----
+    const changed = fileList.filter(f => f.state !== 'read').sort((x, y) => y.at - x.at)
+    const sumAdd = changed.reduce((n, f) => n + f.add, 0)
+    const sumDel = changed.reduce((n, f) => n + f.del, 0)
+    const filesCard =
+      changed.length === 0 ? null : (
+        <Box key="files-card" flexDirection="column" paddingX={1}>
+          {isTerminal ? (
+            <Text key="fh" wrap="end" maxLines={1} weight="semibold">
+              {changed.length} file{changed.length === 1 ? '' : 's'} changed +{sumAdd} −{sumDel}
+            </Text>
+          ) : (
+            <Button key="fh" label={`${changed.length} file${changed.length === 1 ? '' : 's'} changed`} onPress={() => update($, filesOpen, v => !v)}>
+              <Text weight="semibold">
+                {changed.length} file{changed.length === 1 ? '' : 's'} changed
+              </Text>
+              <Text tabular color={DIFF.addFg}>{`  +${sumAdd}`}</Text>
+              <Text tabular color={DIFF.delFg}>{`  −${sumDel}`}</Text>
+              <Text dimColor>{isCardOpen ? '  ▴' : '  ▾'}</Text>
+            </Button>
+          )}
+          {!isTerminal && isCardOpen &&
+            changed.map(f => {
+              const rel = shortPath(f.path, cwd)
+              const { dir, name } = splitPath(rel)
+              const isShown = cardKey === f.path
+              return (
+                <Box key={`c-${f.path}`} flexDirection="column">
+                  <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
+                    <Text size="caption" weight="bold" color={roleColor('worker')}>{`${fileKind(f.path)} `}</Text>
+                    <Text wrap="clip">{name}</Text>
+                    <Text dimColor size="footnote" wrap="clip">{` ${elideLeft(dir, 24)}`}</Text>
+                    <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
+                    <Text tabular size="footnote" color={DIFF.delFg}>{` −${f.del}`}</Text>
+                  </Button>
+                  {isShown && diffRows(f, null)}
+                </Box>
+              )
+            })}
+        </Box>
+      )
+
     // ---- Role chips: press one to hide or show that role's lanes. ----
     const roleCount = (r: Role) => (r === 'main' ? 1 : all.filter(a => roleOf(a.type) === r).length)
     const chips = isTerminal ? null : (
@@ -710,6 +758,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" paddingY={1} rowGap={1}>
           {learn}
+          {filesCard}
           {sessionBlock}
           {chips}
           {mainLane}
@@ -831,6 +880,9 @@ export const register: Register = on => {
             <Text dimColor size="footnote" tabular wrap="clip">
               {since(runMs(a, now))}
             </Text>
+            <Text dimColor size="footnote" tabular wrap="clip">
+              {filesOf(a.id).length} file{filesOf(a.id).length === 1 ? '' : 's'}
+            </Text>
           </Box>
           {/* One Text, so a narrow card ends the row with … instead of cutting a number. */}
           <Text key="tok" size="footnote" tabular wrap="end" maxLines={1}>
@@ -871,6 +923,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" rowGap={1}>
         {learn}
+        {filesCard}
         {sessionBlock}
         {chips}
         <Box flexDirection="column" paddingX={1}>

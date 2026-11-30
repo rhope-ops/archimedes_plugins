@@ -18,6 +18,7 @@ import {
   skillLoad,
   verdictOf,
 } from '../hooks/metrics'
+import { elideLeft, fileKind, splitPath } from '../hooks/files'
 import type { TurnRec } from '../types'
 
 const rec = (calls: number, out: number, usd: number | null = null): TurnRec => ({ startedAt: 0, at: 1, ms: 1000, calls, out, usd, subs: 0, skills: [], breaks: 0 })
@@ -70,6 +71,10 @@ test('verdict: only the last VERDICT line counts', async () => {
   expect(verdictOf('**VERDICT: MAJOR 2 · MINOR 1**')).toEqual({ major: 2, minor: 1 })
   expect(verdictOf('**VERDICT:** MAJOR 0 · MINOR 4')).toEqual({ major: 0, minor: 4 })
   expect(verdictOf('VERDICT: MAJOR 5 · MINOR 6   ')).toEqual({ major: 5, minor: 6 })
+  // The colon is required, once.
+  expect(verdictOf('VERDICT MAJOR 1 · MINOR 2')).toEqual({ major: null, minor: null })
+  expect(verdictOf('VERDICT:: MAJOR 1 · MINOR 2')).toEqual({ major: null, minor: null })
+  expect(verdictOf('**VERDICT**: MAJOR 1 · MINOR 2')).toEqual({ major: 1, minor: 2 })
   // Still a whole line with both numbers.
   expect(verdictOf('VERDICT: MAJOR 2')).toEqual({ major: null, minor: null })
   expect(verdictOf('Total VERDICT: MAJOR 2 · MINOR 1')).toEqual({ major: null, minor: null })
@@ -135,4 +140,18 @@ test('turn records: cost is the session cost change; newest 200; bad stored valu
   expect(list[0]?.calls).toBe(10)
   expect(cleanTurns('x')).toEqual([])
   expect(cleanTurns([rec(1, 2), { at: 'x' }, null]).length).toBe(1)
+})
+
+test('file card helpers: type label, split path, left elision', async () => {
+  expect(fileKind('/a/b.ts')).toBe('TS')
+  expect(fileKind('x.tsx')).toBe('TSX')
+  expect(fileKind('README.md')).toBe('MD')
+  expect(fileKind('a/plugin.json')).toBe('{ }')
+  expect(fileKind('Makefile')).toBe('FILE')
+  expect(fileKind('a.markdown')).toBe('MARK')
+  expect(splitPath('agents-pane/hooks/a.ts')).toEqual({ dir: 'agents-pane/hooks', name: 'a.ts' })
+  expect(splitPath('README.md')).toEqual({ dir: '.', name: 'README.md' })
+  expect(elideLeft('agents-pane/hooks', 24)).toBe('agents-pane/hooks')
+  expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24)).toBe('…/folder/much/longer')
+  expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24).length).toBeLessThanOrEqual(24)
 })

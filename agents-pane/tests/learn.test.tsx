@@ -27,7 +27,7 @@ const agent = (id: string, type: string, status: string, usd: number) => ({
 
 type Env = { sessionUsd: number; list: unknown[]; stepUsage: ReturnType<typeof usage> | null; store: Map<string, unknown>; files: Map<string, string> }
 
-async function engine($: any, on: any): Promise<Env> {
+async function engine($: any, on: any, cwd = '/'): Promise<Env> {
   const env: Env = { sessionUsd: 1, list: [], stepUsage: usage(100, 50), store: new Map(), files: new Map() }
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
@@ -47,7 +47,7 @@ async function engine($: any, on: any): Promise<Env> {
   on('turn.step', async function* (_: unknown, e: { turnId: string; index: number }) {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], serverToolUses: [], stopReason: 'end_turn', usage: env.stepUsage }
   })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd, surface: 'desktop', isInteractive: true })
   return env
 }
 
@@ -194,4 +194,67 @@ test('a reviewer with MAJOR 0 is done; a reviewer with no VERDICT line shows no 
   expect(t.join('\n')).not.toContain('MINOR')
   expect(t).toContain('done')
   expect(t).not.toContain('MAJOR found')
+})
+
+test('the files card: closed shows totals; open lists only changed files; a row opens its diff; lanes show a file count', async ($, on) => {
+  const disk = new Map<string, string>([
+    ['/repo/agents-pane/hooks/deep/folder/much/longer/a.ts', 'one\nold line\nthree\n'],
+    ['/repo/README.md', 'a\nb\n'],
+    ['/repo/agents-pane/.claude-plugin/plugin.json', '{\n  "v": 1\n}\n'],
+  ])
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    const text = disk.get(e.path)
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const env = await engine($, on, '/repo')
+  env.list = [agent('w1', 'worker', 'completed', 0.1)]
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.agent.spawn({ prompt: 'Fix', description: 'Fix', subagentType: 'worker' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/repo/docs/only-read.md' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/agents-pane/hooks/deep/folder/much/longer/a.ts', old_string: 'old line', new_string: 'new line', agentId: 'w1' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/README.md', old_string: 'b', new_string: 'c\nd' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/agents-pane/.claude-plugin/plugin.json', old_string: '"v": 1', new_string: '"v": 2' } as never)
+  // Sums: a.ts +1 -1, README +2 -1, plugin.json +1 -1.
+  const words = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const t = (await ui.findAll({ type: 'Text' })).map((x: { text?: string }) => x.text ?? '')
+    return { ui, t }
+  }
+  let { ui, t } = await words()
+  // Closed: the totals, no rows.
+  expect(t).toContain('3 files changed')
+  expect(t).toContain('  +4')
+  expect(t).toContain('  −3')
+  expect(t).toContain('  ▾')
+  expect(await ui.find({ key: 'cb-/repo/README.md' })).toBeUndefined()
+  // The lane shows its file count.
+  expect(t).toContain('1 file')
+  await ui.press({ key: 'fh' })
+  await ui.unmount()
+  ;({ ui, t } = await words())
+  expect(t).toContain('  ▴')
+  const row = await ui.find({ key: 'cb-/repo/agents-pane/hooks/deep/folder/much/longer/a.ts' })
+  expect(row?.text).toContain('TS ')
+  expect(row?.text).toContain('a.ts')
+  // The folder is cut from the left: its end stays.
+  expect(row?.text).toContain('…/')
+  expect(row?.text).toContain('longer')
+  expect(row?.text).not.toContain('agents-pane')
+  expect(row?.text).toContain('+1')
+  expect(row?.text).toContain('−1')
+  expect((await ui.find({ key: 'cb-/repo/README.md' }))?.text).toContain('MD ')
+  expect((await ui.find({ key: 'cb-/repo/agents-pane/.claude-plugin/plugin.json' }))?.text).toContain('{ } ')
+  // A file that was only read is not listed.
+  expect(await ui.find({ key: 'cb-/repo/docs/only-read.md' })).toBeUndefined()
+  // A row opens its diff: added line green, removed line red.
+  await ui.press({ key: 'cb-/repo/README.md' })
+  await ui.unmount()
+  ;({ ui, t } = await words())
+  expect(t.join('|')).toContain('c')
+  const colors = (await ui.findAll({ type: 'Text' })).map((x: { props?: { color?: string } }) => x.props?.color)
+  expect(colors).toContain('#2ea865')
+  expect(colors).toContain('#e05252')
+  await ui.unmount()
 })

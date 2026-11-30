@@ -152,3 +152,30 @@ export function shortPath(path: string, cwd: string): string {
   const parts = path.split('/').filter(p => p !== '')
   return parts.length > 3 ? `…/${parts.slice(-3).join('/')}` : path
 }
+
+// The small file-type label of a path, from its extension: "TS", "TSX", "MD", "{ }" for JSON, else the
+// extension in capitals (at most 4 letters), else "FILE".
+export function fileKind(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || dot === name.length - 1) return 'FILE'
+  const ext = name.slice(dot + 1).toLowerCase()
+  if (ext === 'json') return '{ }'
+  return ext.slice(0, 4).toUpperCase()
+}
+
+// The folder of a path and its file name; the folder is "." for a file in the session folder.
+export function splitPath(path: string): { dir: string; name: string } {
+  const at = path.lastIndexOf('/')
+  return at < 0 ? { dir: '.', name: path } : { dir: path.slice(0, at) || '/', name: path.slice(at + 1) }
+}
+
+// A folder in at most `n` characters, cut from the LEFT so its end stays: "…/hooks/deep". It breaks at a
+// folder boundary when one is left.
+export function elideLeft(dir: string, n: number): string {
+  if (dir.length <= n) return dir
+  if (n < 2) return '…'
+  const tail = dir.slice(dir.length - (n - 1))
+  const slash = tail.indexOf('/')
+  return `…${slash > 0 ? tail.slice(slash) : tail}`
+}

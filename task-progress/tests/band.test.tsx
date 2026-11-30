@@ -409,3 +409,25 @@ test('a continued turn replaces its ETA record, never adds a second one', async 
   expect(list.length).toBe(1)
   expect(list[0]?.actual).toBe(60)
 })
+
+test('two idle gaps in one turn: the stored length leaves out both', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const env = { ms: 0, answer: 'none', asked: [] as string[], store }
+  goalEngine(on, env)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'first typed request here', turnId: 't1' })
+  env.ms = 30_000
+  await $.turn.complete({ turnId: 't1', ...DONE })
+  env.ms = 60_000
+  await $.turn.start({ text: '<task-notification>one</task-notification>', turnId: 't2' })
+  env.ms = 90_000
+  await $.turn.complete({ turnId: 't2', ...DONE })
+  env.ms = 120_000
+  await $.turn.start({ text: '<task-notification>two</task-notification>', turnId: 't3' })
+  env.ms = 150_000
+  await $.turn.complete({ turnId: 't3', ...DONE })
+  const list = store.get('eta-history') as { actual: number }[]
+  expect(list.length).toBe(1)
+  // 30 s + 30 s + 30 s of work; 60 s idle left out.
+  expect(list[0]?.actual).toBe(90)
+})

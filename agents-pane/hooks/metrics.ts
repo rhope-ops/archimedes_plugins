@@ -79,7 +79,7 @@ export function isCacheBreak(u: { input_tokens?: unknown; cache_creation_input_t
 
 // A review's verdict: only the last line `VERDICT: MAJOR <n> · MINOR <m>` of its final text (the separator may
 // also be | or ,; backticks or **bold** around the line or around VERDICT, a trailing period and trailing spaces are accepted). No such line: both null, and the verdict stays hidden.
-const VERDICT = /^\s*(?:`|\*\*)*VERDICT:?(?:\*\*)?\s*:?\s*MAJOR\s+(\d+)\s*[·|,]\s*MINOR\s+(\d+)[\s.`*]*$/gm
+const VERDICT = /^\s*(?:`|\*\*)*VERDICT(?:\*\*)?:(?:\*\*)?\s*MAJOR\s+(\d+)\s*[·|,]\s*MINOR\s+(\d+)[\s.`*]*$/gm
 export function verdictOf(text: string): { major: number | null; minor: number | null } {
   const all = [...text.matchAll(VERDICT)]
   const last = all[all.length - 1]

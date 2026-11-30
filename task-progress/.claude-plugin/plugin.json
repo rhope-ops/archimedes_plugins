@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "One-row band above the prompt: clock, goal with the step of the task list, estimated % done and time left with its basis; the guess is corrected by earlier turns",
   "types": "./types/index.d.ts"
 }

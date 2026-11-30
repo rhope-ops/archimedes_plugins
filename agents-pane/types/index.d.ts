@@ -104,6 +104,9 @@ declare module 'claude-code' {
       hiddenRoles: string[]
       // The open diff: "<agent id>|<path>", or '' when none.
       openFile: string
+      // The session-wide files card: open or closed, and the path whose diff is open in it ('' when none).
+      filesOpen: boolean
+      cardFile: string
       metrics: Shaped<Metrics>
       // The newest 200 finished turns, a mirror of the store key 'turn-history'.
       history: Shaped<TurnRec[]>
