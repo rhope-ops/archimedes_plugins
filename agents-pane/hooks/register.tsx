@@ -500,7 +500,7 @@ export const register: Register = on => {
       ...(liveT ? [{ key: 'live', n: `${met.turns.length + 1}●`, ms: Math.max(0, now - liveT.startedAt), calls: liveT.calls, out: liveT.out, usd: usdNow(liveT.startUsd), breaks: liveT.breaks }] : []),
     ].slice(-30)
     // Column widths: on desktop the # column takes the free width, so the numbers end at the right edge like
-    // THIS TURN; the terminal keeps its narrow fixed widths (a 40-column pane fits the row).
+    // THIS TURN; the terminal keeps its fixed widths as before (39 cells: a 40-column pane cuts 1 cell).
     const histCol = (isFirst: boolean) =>
       isTerminal ? { flexShrink: 0, width: isFirst ? 4 : 7 } : isFirst ? { flexGrow: 1, flexShrink: 1, minWidth: 4 } : { flexShrink: 0, width: 8 }
     const historyBlock = (
