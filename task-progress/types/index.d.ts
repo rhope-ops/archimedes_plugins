@@ -5,6 +5,10 @@ export type Plan = {
   doneThisTurn: number
 }
 
+// One finished turn, kept between sessions: the model's guess (s; null when it made none), the real
+// length (s), and the tasks in the list at the end.
+export type EtaRecord = { guess: number | null; actual: number; tasks: number; startedAt?: number }
+
 export type TaskStatus = 'pending' | 'in_progress' | 'completed'
 
 // The session's task list, as the TaskCreate, TaskUpdate and TodoWrite calls that worked built it.
@@ -22,6 +26,11 @@ export type Progress = {
   // What this turn is for, in a few words: from the in-progress task, else a short model summary of
   // the prompt. Empty until known. Kept for this session only.
   goal: string
+  // The goal of the turn before, and the first 7 words of this turn's prompt: the fallbacks when the model gives no goal.
+  // Idle time between an end and a continuation of the same turn (ms): left out of the stored record.
+  idleMs: number
+  prevGoal: string
+  promptWords: string
   turnId: string
   // True once a task tool call changed the list in this turn: only then does the task name the goal.
   hasTaskChange: boolean
@@ -55,6 +64,8 @@ declare module 'claude-code' {
       advisorSession: number
       // Subagent id -> its type, from each spawn.
       agentTypes: Record<string, string>
+      // The newest 50 finished turns, a mirror of the store key 'eta-history'.
+      etaRecords: EtaRecord[]
     }
   }
 }

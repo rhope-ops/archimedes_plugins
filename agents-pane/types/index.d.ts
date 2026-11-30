@@ -66,6 +66,34 @@ export type FileEntry = {
 
 export type AgentFile = { state: 'read' | 'changed' | 'committed'; add: number; del: number; isActive: boolean }
 
+// How a skill was loaded: the Skill tool, a Read of its SKILL.md, or a shell slice of it.
+export type SkillLoad = { name: string; method: 'tool' | 'read' | 'slice' }
+
+// One finished turn of the main conversation, kept between sessions (newest 200): its length, the model
+// replies of the main conversation and its subagents, the output tokens of those replies, the cost estimate
+// (null when Claude Code had none), the subagents spawned, the skills loaded and the cache breaks.
+export type TurnRec = { startedAt: number; at: number; ms: number; calls: number; out: number; usd: number | null; subs: number; skills: SkillLoad[]; breaks: number }
+
+// The turn that runs now: the same counts, still adding up. `startUsd` is the session cost estimate at its start.
+export type LiveTurn = {
+  startedAt: number
+  startUsd: number | null
+  calls: number
+  out: number
+  subs: number
+  // Reviewer agents spawned in this turn: all after the first are fix rounds.
+  reviewers: number
+  breaks: number
+  skills: SkillLoad[]
+}
+
+// What the pane keeps of one agent beyond the ledger ('main' for the main conversation): the first lines of
+// its prompt, its type, its review verdict (null until it ends with a text), the skills it loaded and the number of the turn it was spawned in (0 when unknown).
+export type LaneInfo = { brief: string; type: string; major: number | null; minor: number | null; skills: SkillLoad[]; turn: number }
+
+// This session's turns, the turn that runs now, and the lanes' extra data. Starts over when the session id changes.
+export type Metrics = { sessionId: string; turns: (TurnRec & { n: number; fix: number })[]; live: LiveTurn | null; lanes: Record<string, LaneInfo>; mainModel: string }
+
 declare module 'claude-code' {
   interface PluginState {
     'agents-pane': {
@@ -76,6 +104,15 @@ declare module 'claude-code' {
       hiddenRoles: string[]
       // The open diff: "<agent id>|<path>", or '' when none.
       openFile: string
+      // The session-wide files card: open or closed, and the path whose diff is open in it ('' when none).
+      filesOpen: boolean
+      cardFile: string
+      // The "Token detail" toggle of the session block, and the lanes whose file rows are open.
+      tokenOpen: boolean
+      laneFilesOpen: string[]
+      metrics: Shaped<Metrics>
+      // The newest 200 finished turns, a mirror of the store key 'turn-history'.
+      history: Shaped<TurnRec[]>
     }
   }
 }

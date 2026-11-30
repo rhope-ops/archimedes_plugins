@@ -7,12 +7,12 @@
     {
       "name": "task-progress",
       "source": "./task-progress",
-      "description": "One-row band above the prompt: clock, goal, estimated % done and time left; on desktop the row itself fills as the bar"
+      "description": "One-row band above the prompt: clock, goal with the step of the task list, estimated % done and time left with its basis; the guess is corrected by earlier turns"
     },
     {
       "name": "agents-pane",
       "source": "./agents-pane",
-      "description": "Side pane of agents and files: a lane per agent colored by role, with tokens, cost, the files it touches and their diffs"
+      "description": "Side pane of agents and files: a lane per agent colored by role, with tokens, cost, files and diffs; this-turn numbers next to your median and p90, a files card, a turn history, review verdicts and skills"
     },
     {
       "name": "advisor-watch",

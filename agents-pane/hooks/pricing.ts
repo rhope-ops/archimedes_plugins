@@ -180,11 +180,14 @@ export type CostRecord = {
     started_at: string
     ended_at: string | null
   }[]
+  // The measured cost of each finished turn of this session (newest 200): the change of the session
+  // /cost estimate over the turn. A turn with no cost estimate is left out.
+  turns: { started_at: string; ended_at: string; usd: number }[]
 }
 
 const iso = (ms: number) => new Date(ms).toISOString()
 
-export function costRecord(l: Ledger, sessionId: string, now: number): CostRecord {
+export function costRecord(l: Ledger, sessionId: string, now: number, turns: readonly { startedAt: number; at: number; usd: number | null }[] = []): CostRecord {
   const agents = l.order.map(id => l.agents[id]).filter((a): a is AgentSnap => a !== undefined)
   const subUsd = agents.reduce((n, a) => n + (a.usd ?? 0), 0)
   return {
@@ -203,6 +206,10 @@ export function costRecord(l: Ledger, sessionId: string, now: number): CostRecor
       cache_read: l.main.cacheRead,
       cache_write: l.main.cacheWrite,
     },
+    turns: turns
+      .filter((t): t is { startedAt: number; at: number; usd: number } => t.usd !== null)
+      .slice(-200)
+      .map(t => ({ started_at: iso(t.startedAt), ended_at: iso(t.at), usd: t.usd })),
     subagents: agents.map(a => ({
       agent_id: a.id,
       type: a.type,

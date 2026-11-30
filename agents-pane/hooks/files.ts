@@ -25,22 +25,6 @@ export const ROLE_NAMED: Record<Role, string> = {
   explore: 'gray',
 }
 
-// Model family colors (desktop): one each, apart from the role colors and the state colors.
-export type Family = 'fable' | 'opus' | 'sonnet' | 'haiku' | 'other'
-export function familyOf(model: string | null): Family {
-  const m = /(fable|opus|sonnet|haiku)/i.exec(model ?? '')
-  return m ? (m[1]?.toLowerCase() as Family) : 'other'
-}
-export const MODEL_HEX: Record<Family, string> = {
-  fable: '#c9a227',
-  opus: '#c2703d',
-  sonnet: '#4a8fc2',
-  haiku: '#7fa650',
-  other: '#8a94a6',
-}
-// The terminal has too few named colors to keep models apart from roles and states: there the model
-// is bold, with no color.
-
 // The agent type shown beside the role tag: only when it says more than the role word does.
 export function typeLabel(type: string): string {
   const t = type.trim()
@@ -151,4 +135,31 @@ export function shortPath(path: string, cwd: string): string {
   if (cwd !== '' && cwd !== '/' && path.startsWith(root)) return path.slice(root.length)
   const parts = path.split('/').filter(p => p !== '')
   return parts.length > 3 ? `…/${parts.slice(-3).join('/')}` : path
+}
+
+// The small file-type label of a path, from its extension: "TS", "TSX", "MD", "{ }" for JSON, else the
+// extension in capitals (at most 4 letters), else "FILE".
+export function fileKind(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || dot === name.length - 1) return 'FILE'
+  const ext = name.slice(dot + 1).toLowerCase()
+  if (ext === 'json') return '{ }'
+  return ext.slice(0, 4).toUpperCase()
+}
+
+// The folder of a path and its file name; the folder is "." for a file in the session folder.
+export function splitPath(path: string): { dir: string; name: string } {
+  const at = path.lastIndexOf('/')
+  return at < 0 ? { dir: '.', name: path } : { dir: path.slice(0, at) || '/', name: path.slice(at + 1) }
+}
+
+// A folder in at most `n` characters, cut from the LEFT so its end stays: "…/hooks/deep". It breaks at a
+// folder boundary when one is left.
+export function elideLeft(dir: string, n: number): string {
+  if (dir.length <= n) return dir
+  if (n < 2) return '…'
+  const tail = dir.slice(dir.length - (n - 1))
+  const slash = tail.indexOf('/')
+  return `…${slash > 0 ? tail.slice(slash) : tail}`
 }

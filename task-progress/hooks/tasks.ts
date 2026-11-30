@@ -81,3 +81,16 @@ export function applyChange(ids: readonly string[], change: Change): string[] {
 export function activeTitle(list: TaskList): string {
   return list.find(t => t.status === 'in_progress' && t.title !== '')?.title ?? ''
 }
+
+// The goal line when the list has tasks: "step 2 of 5 · Fixing the totals". n = done + 1, at most the total.
+// With no task in progress the fallback (the model's summary of the prompt) follows the step count.
+// With no tasks: the fallback alone.
+export function stepGoal(list: TaskList, fallback: string): string {
+  if (list.length === 0) return fallback
+  const total = list.length
+  const n = Math.min(list.filter(t => t.status === 'completed').length + 1, total)
+  const head = `step ${n} of ${total}`
+  const title = activeTitle(list)
+  const tail = title !== '' ? title : fallback
+  return tail !== '' ? `${head} · ${tail}` : head
+}
