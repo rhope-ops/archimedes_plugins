@@ -233,3 +233,33 @@ export function splitPath(path: string, cwd: string): { dir: string; name: strin
 // Cells of the left column of rows 1 and 2 ("◐ 1:02:03", "■ reviewer"), so the goal and
 // the file start at the same place.
 export const GUTTER = 11
+
+// ---- 0.9.0: the advisor chip ----
+
+// The advisor's display name from the `advisorModel` setting: an alias ("fable" → "Fable") or a model ID
+// ("claude-opus-5-5" → "Opus 5.5"). "Advisor" when the setting is unset or not a string.
+export function advisorName(setting: unknown): string {
+  if (typeof setting !== 'string' || setting.trim() === '') return 'Advisor'
+  const id = setting.trim().toLowerCase().replace(/\[.*\]$/, '').replace(/^claude-/, '')
+  const m = id.match(/^([a-z]+)(?:-(\d+))?(?:-(\d+))?/)
+  if (m === null || m[1] === undefined) return 'Advisor'
+  const family = m[1].charAt(0).toUpperCase() + m[1].slice(1)
+  const version = m[2] === undefined ? '' : m[3] === undefined ? ` ${m[2]}` : ` ${m[2]}.${m[3]}`
+  return `${family}${version}`
+}
+
+// How long ago, short: "now" under 10 s, then "40s", "4m", "1h".
+export function ago(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 10) return 'now'
+  if (s < 60) return `${s}s`
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  return `${Math.floor(s / 3600)}h`
+}
+
+// The chip's text parts: "✦ Fable 3 · 4m". Null when the turn made no advisor call.
+export const ADVISOR_MARK = '✦'
+export function advisorChip(name: string, count: number, sinceMs: number): { name: string; count: string; age: string } | null {
+  if (count <= 0) return null
+  return { name, count: String(count), age: ago(sinceMs) }
+}

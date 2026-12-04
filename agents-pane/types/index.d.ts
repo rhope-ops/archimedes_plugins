@@ -62,6 +62,10 @@ export type FileEntry = {
   hunks: FileHunk[]
   // What each agent did to it: its own state, line counts and whether its tool runs on it now.
   by: Record<string, AgentFile>
+  // True when this session created the file: its first change only added lines from line 1. Absent in older entries.
+  isNew?: boolean
+  // When a change that worked last landed (a Read does not move it). Absent in older entries.
+  changedAt?: number
 }
 
 export type AgentFile = { state: 'read' | 'changed' | 'committed'; add: number; del: number; isActive: boolean }
@@ -72,7 +76,8 @@ export type SkillLoad = { name: string; method: 'tool' | 'read' | 'slice' }
 // One finished turn of the main conversation, kept between sessions (newest 200): its length, the model
 // replies of the main conversation and its subagents, the output tokens of those replies, the cost estimate
 // (null when Claude Code had none), the subagents spawned, the skills loaded and the cache breaks.
-export type TurnRec = { startedAt: number; at: number; ms: number; calls: number; out: number; usd: number | null; subs: number; skills: SkillLoad[]; breaks: number }
+// `model` (the main model) and `changed` (files changed in the turn) feed the model-fit grade; absent in older records.
+export type TurnRec = { startedAt: number; at: number; ms: number; calls: number; out: number; usd: number | null; subs: number; skills: SkillLoad[]; breaks: number; model?: string; changed?: number }
 
 // The turn that runs now: the same counts, still adding up. `startUsd` is the session cost estimate at its start.
 export type LiveTurn = {

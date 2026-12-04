@@ -51,6 +51,8 @@ export type Progress = {
   changed: string[]
   // Advisor calls in this turn.
   advisor: number
+  // When the latest advisor call of this turn ended, in $.clock.now() ms; 0 before the first.
+  advisorAt: number
 }
 
 declare module 'claude-code' {

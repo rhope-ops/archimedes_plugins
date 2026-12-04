@@ -1,12 +1,18 @@
 import { expect, test } from 'claude-code/testing'
 
+import { change as changeFn, changeMark, fileTree, splitRows, touch as touchFn } from '../hooks/files'
+
 import {
   SEED,
   addSkill,
   baselineOf,
   briefOf,
   capLanes,
+  changedSince,
   cleanTurns,
+  fitOf,
+  fitSheet,
+  needOf,
   fixRounds,
   isCacheBreak,
   isOverP90,
@@ -142,4 +148,60 @@ test('file card helpers: type label, split path, left elision', async () => {
   expect(elideLeft('agents-pane/hooks', 24)).toBe('agents-pane/hooks')
   expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24)).toBe('…/folder/much/longer')
   expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24).length).toBeLessThanOrEqual(24)
+})
+
+test('model fit: size of the turn, verdict by tier gap, unknown model gives none', async () => {
+  expect(needOf({ calls: 3, out: 1000, changed: 0, subs: 0 })).toBe('light')
+  expect(needOf({ calls: 3, out: 1000, changed: 1, subs: 0 })).toBe('medium')
+  expect(needOf({ calls: 41, out: 1000, changed: 0, subs: 0 })).toBe('heavy')
+  expect(needOf({ calls: 10, out: 1000, changed: 9, subs: 0 })).toBe('heavy')
+  const light = { calls: 2, out: 500, changed: 0, subs: 0 }
+  const heavy = { calls: 80, out: 50_000, changed: 12, subs: 3 }
+  expect(fitOf('claude-opus-5-5', light)?.verdict).toBe('over')
+  expect(fitOf('claude-sonnet-5-5', light)?.verdict).toBe('fits')
+  expect(fitOf('claude-haiku-5-5', light)?.verdict).toBe('fits')
+  expect(fitOf('claude-sonnet-5-5', heavy)?.verdict).toBe('under')
+  expect(fitOf('claude-sonnet-5-5', heavy)?.text).toBe('Sonnet · heavy turn · try Opus')
+  expect(fitOf('claude-opus-5-5', heavy)?.verdict).toBe('fits')
+  expect(fitOf('claude-fable-5-2', heavy)?.verdict).toBe('fits')
+  expect(fitOf('claude-fable-5-2', { calls: 10, out: 5000, changed: 2, subs: 0 })?.verdict).toBe('over')
+  expect(fitOf('some-other-model', light)).toBeNull()
+  expect(fitSheet([])).toContain('No stored turns yet')
+})
+
+test('split rows: removed beside added, kept lines on both sides with the right offset', async () => {
+  const rows = splitRows([
+    { kind: ' ', n: 4, text: 'a' },
+    { kind: '-', n: 5, text: 'b' },
+    { kind: '+', n: 5, text: 'B' },
+    { kind: '+', n: 6, text: 'C' },
+    { kind: ' ', n: 6, text: 'd' },
+  ])
+  expect(rows.length).toBe(4)
+  expect(rows[1]).toMatchObject({ left: { text: 'b' }, right: { text: 'B' } })
+  expect(rows[2]).toMatchObject({ left: null, right: { text: 'C' } })
+  expect(rows[3]).toMatchObject({ left: { n: 6 }, right: { n: 7 } })
+  expect(changeMark({ del: 0, hunks: [{ lines: [{ kind: '+', n: 1, text: 'x' }] }] })).toBe('A')
+  expect(changeMark({ del: 0, hunks: [{ lines: [{ kind: '+', n: 9, text: 'x' }] }] })).toBe('M')
+  expect(changeMark({ del: 1, hunks: [] })).toBe('M')
+  expect(fileTree([{ rel: 'b/x.ts' }, { rel: 'top.md' }, { rel: 'a/y.ts' }]).map(g => g.dir)).toEqual(['', 'a/', 'b/'])
+})
+
+test('review fixes: a read of a file changed earlier is not a change this turn; a new file stays A after an edit', async () => {
+  const change = changeFn
+  const touch = touchFn
+  let list = change([], '/r/a.ts', 'main', 100, { lines: [{ kind: '+', n: 1, text: 'a' }, { kind: '+', n: 2, text: 'b' }], cut: 0 }, 2, 0)
+  expect(changeMark(list[0] as never)).toBe('A')
+  list = change(list, '/r/a.ts', 'main', 200, { lines: [{ kind: '-', n: 2, text: 'b' }, { kind: '+', n: 2, text: 'B' }], cut: 0 }, 1, 1)
+  expect(changeMark(list[0] as never)).toBe('A')
+  list = touch(list, '/r/a.ts', 'main', 500, false)
+  expect(changedSince(list, 400)).toBe(0)
+  expect(changedSince(list, 150)).toBe(1)
+  // An existing file read first, then edited: M.
+  let other = touch([], '/r/b.ts', 'main', 10, false)
+  other = change(other, '/r/b.ts', 'main', 20, { lines: [{ kind: '-', n: 3, text: 'x' }, { kind: '+', n: 3, text: 'y' }], cut: 0 }, 1, 1)
+  expect(changeMark(other[0] as never)).toBe('M')
+  // A change with no line diff (a notebook) still counts in its turn.
+  const nb = change([], '/r/n.ipynb', 'main', 700, null, 0, 0)
+  expect(changedSince(nb, 650)).toBe(1)
 })

@@ -9,7 +9,7 @@ async function total($: EngineInterface): Promise<number> {
   return typeof v === 'number' ? v : 0
 }
 
-// Counts only: the task-progress band shows "advisor ×N" while a turn runs.
+// Counts only: the task-progress band shows "✦ <advisor model> N · <age>" after a call in the turn.
 // No status line and no toast. /advisor-stats gives the session and all-time counts.
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {

@@ -3,9 +3,9 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metrics, SkillLoad } from '../types'
 import { diff, lineOf } from './diff'
-import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
+import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, SPLIT_MIN_COLUMNS, WRITES, change, changeMark, commit, elideLeft, fileKind, fileTree, splitRows, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
-import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
+import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, changedSince, cleanTurns, fitOf, fitSheet, fixRounds, withFit, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
 
 const PANE = 'agents-pane'
@@ -237,6 +237,7 @@ export const register: Register = on => {
       await update($, history, () => saved)
     } catch {}
     await $.command.register({ name: 'agents-pane', description: 'Open the agents and files pane' })
+    await $.command.register({ name: 'model-fit', description: 'Show the model-fit grading sheet of your newest 20 turns' })
     ticker?.cancel()
     ticker = await $.clock.every(2000, async () => {
       try {
@@ -253,6 +254,8 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Agents & files pane opened. Costs are Claude Code estimates, the same as /cost.' }
   })
+
+  on('command.run', { command: 'model-fit' }, async $ => ({ text: fitSheet(await read($, history)) }))
 
   // Open the pane at the first spawn, then keep the ledger current on each change.
   on('agent.spawn', async ($, e, next) => {
@@ -373,7 +376,10 @@ export const register: Register = on => {
       } else {
         const m = await read($, metrics)
         if (m.live !== null) {
-          const rec = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
+          const changed = changedSince(await read($, files), m.live.startedAt)
+          const base = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
+          // Only a turn that ended with an answer is graded: a stopped turn's size says nothing about the task.
+          const rec = e.reason === 'answer' ? withFit(base, m.mainModel, changed) : base
           const fix = fixRounds(m.live.reviewers)
           await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: (cur.turns[cur.turns.length - 1]?.n ?? 0) + 1, fix }].slice(-KEEP_SESSION) }))
           const list = pushTurn(await read($, history), rec)
@@ -402,7 +408,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     await read($, tick)
     const l = await read($, ledger)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Code, Text } = $.ui.resolve(e)
+    // Two columns of code (old | new) when the pane is wide; else one unified column.
+    const isSplit = e.surface !== 'terminal' && (e.props.bodyColumns ?? 0) >= SPLIT_MIN_COLUMNS
     const now = Date.now()
     const isTerminal = e.surface === 'terminal'
     // Colors by role (worker, reviewer, explore), fixed: the same role has the same color everywhere.
@@ -438,6 +446,12 @@ export const register: Register = on => {
         ? { ...(met.turns[met.turns.length - 1] as Metrics['turns'][number]) }
         : null
     const usdCell = (x: number | null) => (x === null ? 'n/a' : usdText(x))
+    // The model-fit grade of the last finished turn: a running turn is still growing, so it gets none. A heuristic.
+    const lastT = met.turns[met.turns.length - 1]
+    const fit =
+      lastT !== undefined && lastT.model !== undefined
+        ? fitOf(lastT.model, { calls: lastT.calls, out: lastT.out, subs: lastT.subs, changed: lastT.changed ?? 0 })
+        : null
     const dash = (x: number | null | undefined, f: (n: number) => string) => (x === null || x === undefined ? '–' : f(x))
 
     // ---- 1. THIS TURN: each number next to the median and p90 of your stored turns, with one status word. ----
@@ -491,6 +505,29 @@ export const register: Register = on => {
         {turnRow('calls', 'API calls', dash(thisTurn?.calls, num), num(base.calls.median), num(base.calls.p90), overOf(thisTurn?.calls, base.calls.p90))}
         {turnRow('out', 'output tokens', dash(thisTurn?.out, tokensText), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), overOf(thisTurn?.out, base.out.p90))}
         {turnRow('usd', 'cost', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(base.usd.median), usdCell(base.usd.p90), overOf(thisTurn?.usd, base.usd.p90))}
+        {fit !== null && (
+          <Box key="fit" flexDirection="row" flexWrap="nowrap">
+            <Box flexGrow={1} flexShrink={1} minWidth={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+              <Text dimColor size="footnote" wrap="clip">
+                {liveT ? 'model fit (last turn)' : 'model fit'}
+              </Text>
+              <Text size="footnote" weight="semibold" wrap="end" maxLines={1} {...(fit.verdict === 'fits' ? {} : { color: AMBER })}>
+                {fit.text}
+              </Text>
+            </Box>
+            <Box key="st" width={11} flexShrink={0} justifyContent="flex-end">
+              {fit.verdict === 'fits' ? (
+                <Text size="caption" color="success" wrap="clip">
+                  fits
+                </Text>
+              ) : (
+                <Text size="caption" color={AMBER} {...(isTerminal ? {} : { backgroundColor: '#e0a03022' })} wrap="clip">
+                  {fit.verdict === 'over' ? 'go lighter' : 'go heavier'}
+                </Text>
+              )}
+            </Box>
+          </Box>
+        )}
       </Box>
     )
 
@@ -615,22 +652,51 @@ export const register: Register = on => {
                 </Text>
               </Box>
             )
+            // One line of code: syntax colors from the file's language; a word-marked line keeps its marks instead.
+            const codeOf = (x: { kind: ' ' | '+' | '-'; text: string; mark?: [number, number] }) =>
+              x.mark ? (
+                [
+                  <Text key="a" mono size="caption">{x.text.slice(0, x.mark[0])}</Text>,
+                  <Text key="m" mono size="caption" backgroundColor={x.kind === '+' ? DIFF.addMark : DIFF.delMark}>{x.text.slice(x.mark[0], x.mark[1])}</Text>,
+                  <Text key="z" mono size="caption">{x.text.slice(x.mark[1])}</Text>,
+                ]
+              ) : x.text === '' ? (
+                <Text mono size="caption">{' '}</Text>
+              ) : (
+                <Code source={x.text} path={f.path} wrap="truncate-end" />
+              )
+            if (isSplit) {
+              // Side by side: old on the left, new on the right, each with its own number gutter.
+              const side = (key: string, x: { n: number | null; kind: ' ' | '+' | '-'; text: string; mark?: [number, number] } | null) => {
+                const bg = x === null ? '#8a98ae14' : x.kind === '+' ? DIFF.addBg : x.kind === '-' ? DIFF.delBg : undefined
+                return (
+                  <Box key={key} flexDirection="row" flexWrap="nowrap" width="50%" flexShrink={1} minWidth={0} {...(bg ? { backgroundColor: bg } : {})}>
+                    <Box width={5} flexShrink={0}>
+                      <Text mono size="caption" dimColor wrap="clip">{x === null || x.n === null ? '' : String(x.n).padStart(4, ' ')}</Text>
+                    </Box>
+                    <Box flexDirection="row" flexWrap="nowrap" flexGrow={1} minWidth={0} overflow="hidden">
+                      {x === null ? null : codeOf(x)}
+                    </Box>
+                  </Box>
+                )
+              }
+              const pairs = splitRows(hk.lines)
+                .filter(() => shown++ < 60)
+                .map((r, li) => (
+                  <Box key={`s${hi}-${li}`} flexDirection="row" flexWrap="nowrap">
+                    {side('l', r.left)}
+                    {side('r', r.right)}
+                  </Box>
+                ))
+              return [head, ...pairs, ...(hk.cut > 0 ? [<Box key={`c${hi}`} paddingX={1}><Text dimColor size="caption">+{hk.cut} more lines</Text></Box>] : [])]
+            }
             const rows = hk.lines
               .filter(() => shown++ < 60)
               .map((x, li) => {
                 const bg = x.kind === '+' ? DIFF.addBg : x.kind === '-' ? DIFF.delBg : undefined
-                const markBg = x.kind === '+' ? DIFF.addMark : DIFF.delMark
                 const sign = x.kind === ' ' ? ' ' : x.kind
                 const n = x.n === null ? '' : String(x.n)
-                const text = x.mark ? (
-                  [
-                    <Text key="a" mono size="caption">{x.text.slice(0, x.mark[0])}</Text>,
-                    <Text key="m" mono size="caption" backgroundColor={markBg}>{x.text.slice(x.mark[0], x.mark[1])}</Text>,
-                    <Text key="z" mono size="caption">{x.text.slice(x.mark[1])}</Text>,
-                  ]
-                ) : (
-                  <Text mono size="caption">{x.text === '' ? ' ' : x.text}</Text>
-                )
+                const text = isTerminal ? <Text mono size="caption">{x.text === '' ? ' ' : x.text}</Text> : codeOf(x)
                 return (
                   <Box key={`l${hi}-${li}`} flexDirection="row" flexWrap="nowrap" {...(bg ? { backgroundColor: bg } : {})}>
                     <Box width={5} flexShrink={0}>
@@ -736,23 +802,37 @@ export const register: Register = on => {
             </Button>
           )}
           {!isTerminal && isCardOpen &&
-            changed.map(f => {
-              const rel = shortPath(f.path, cwd)
-              const { dir, name } = splitPath(rel)
-              const isShown = cardKey === f.path
-              return (
-                <Box key={`c-${f.path}`} flexDirection="column">
-                  <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
-                    <Text size="caption" weight="bold" dimColor>{`${fileKind(f.path)} `}</Text>
-                    <Text wrap="clip">{name}</Text>
-                    <Text dimColor size="footnote" wrap="clip">{` ${elideLeft(dir, 24)}`}</Text>
-                    <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
-                    <Text tabular size="footnote" color={DIFF.delFg}>{` −${f.del}`}</Text>
-                  </Button>
-                  {isShown && diffRows(f, null)}
-                </Box>
-              )
-            })}
+            // A tree: one row per folder, its files under it, each with A (added) or M (changed).
+            fileTree(changed.map(f => ({ f, rel: shortPath(f.path, cwd) }))).map(g => (
+              <Box key={`g-${g.dir}`} flexDirection="column">
+                {g.dir !== '' && (
+                  <Box key={`gd-${g.dir}`} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+                    <Text dimColor size="footnote">▾</Text>
+                    <Text dimColor size="footnote" mono wrap="end" maxLines={1}>
+                      {elideLeft(g.dir, 48)}
+                    </Text>
+                  </Box>
+                )}
+                {g.files.map(({ f, rel }) => {
+                  const { name } = splitPath(rel)
+                  const isShown = cardKey === f.path
+                  const mark = changeMark(f)
+                  return (
+                    <Box key={`c-${f.path}`} flexDirection="column" paddingLeft={g.dir === '' ? 0 : 2}>
+                      <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
+                        <Text size="caption" weight="bold" mono color={mark === 'A' ? DIFF.addFg : undefined} dimColor={mark === 'M'}>{`${mark} `}</Text>
+                        <Text size="caption" dimColor>{`${fileKind(f.path)} `}</Text>
+                        <Text wrap="clip" weight={isShown ? 'semibold' : undefined}>{name}</Text>
+                        <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
+                        <Text tabular size="footnote" color={DIFF.delFg}>{` −${f.del}`}</Text>
+                        {f.state === 'committed' && <Text size="footnote" dimColor>{' · committed'}</Text>}
+                      </Button>
+                      {isShown && diffRows(f, null)}
+                    </Box>
+                  )
+                })}
+              </Box>
+            ))}
         </Box>
       )
 
