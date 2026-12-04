@@ -5,7 +5,7 @@ import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metric
 import { diff, lineOf } from './diff'
 import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
-import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, cleanTurns, fixRounds, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
+import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, changedSince, cleanTurns, fitOf, fitSheet, fixRounds, withFit, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
 
 const PANE = 'agents-pane'
@@ -237,6 +237,7 @@ export const register: Register = on => {
       await update($, history, () => saved)
     } catch {}
     await $.command.register({ name: 'agents-pane', description: 'Open the agents and files pane' })
+    await $.command.register({ name: 'model-fit', description: 'Show the model-fit grading sheet of your newest 20 turns' })
     ticker?.cancel()
     ticker = await $.clock.every(2000, async () => {
       try {
@@ -253,6 +254,8 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Agents & files pane opened. Costs are Claude Code estimates, the same as /cost.' }
   })
+
+  on('command.run', { command: 'model-fit' }, async $ => ({ text: fitSheet(await read($, history)) }))
 
   // Open the pane at the first spawn, then keep the ledger current on each change.
   on('agent.spawn', async ($, e, next) => {
@@ -373,7 +376,8 @@ export const register: Register = on => {
       } else {
         const m = await read($, metrics)
         if (m.live !== null) {
-          const rec = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
+          const changed = changedSince(await read($, files), m.live.startedAt)
+          const rec = withFit(recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now()), m.mainModel, changed)
           const fix = fixRounds(m.live.reviewers)
           await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: (cur.turns[cur.turns.length - 1]?.n ?? 0) + 1, fix }].slice(-KEEP_SESSION) }))
           const list = pushTurn(await read($, history), rec)
@@ -438,6 +442,12 @@ export const register: Register = on => {
         ? { ...(met.turns[met.turns.length - 1] as Metrics['turns'][number]) }
         : null
     const usdCell = (x: number | null) => (x === null ? 'n/a' : usdText(x))
+    // The model-fit grade of the last finished turn: a running turn is still growing, so it gets none. A heuristic.
+    const lastT = met.turns[met.turns.length - 1]
+    const fit =
+      lastT !== undefined && lastT.model !== undefined
+        ? fitOf(lastT.model, { calls: lastT.calls, out: lastT.out, subs: lastT.subs, changed: lastT.changed ?? 0 })
+        : null
     const dash = (x: number | null | undefined, f: (n: number) => string) => (x === null || x === undefined ? '–' : f(x))
 
     // ---- 1. THIS TURN: each number next to the median and p90 of your stored turns, with one status word. ----
@@ -491,6 +501,29 @@ export const register: Register = on => {
         {turnRow('calls', 'API calls', dash(thisTurn?.calls, num), num(base.calls.median), num(base.calls.p90), overOf(thisTurn?.calls, base.calls.p90))}
         {turnRow('out', 'output tokens', dash(thisTurn?.out, tokensText), base.out.median === null ? 'n/a' : tokensText(base.out.median), base.out.p90 === null ? 'n/a' : tokensText(base.out.p90), overOf(thisTurn?.out, base.out.p90))}
         {turnRow('usd', 'cost', thisTurn === null ? '–' : usdCell(thisTurn.usd), usdCell(base.usd.median), usdCell(base.usd.p90), overOf(thisTurn?.usd, base.usd.p90))}
+        {fit !== null && (
+          <Box key="fit" flexDirection="row" flexWrap="nowrap">
+            <Box flexGrow={1} flexShrink={1} minWidth={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+              <Text dimColor size="footnote" wrap="clip">
+                {liveT ? 'model fit (last turn)' : 'model fit'}
+              </Text>
+              <Text size="footnote" weight="semibold" wrap="end" maxLines={1} {...(fit.verdict === 'fits' ? {} : { color: AMBER })}>
+                {fit.text}
+              </Text>
+            </Box>
+            <Box key="st" width={11} flexShrink={0} justifyContent="flex-end">
+              {fit.verdict === 'fits' ? (
+                <Text size="caption" color="success" wrap="clip">
+                  fits
+                </Text>
+              ) : (
+                <Text size="caption" color={AMBER} {...(isTerminal ? {} : { backgroundColor: '#e0a03022' })} wrap="clip">
+                  {fit.verdict === 'over' ? 'go lighter' : 'go heavier'}
+                </Text>
+              )}
+            </Box>
+          </Box>
+        )}
       </Box>
     )
 

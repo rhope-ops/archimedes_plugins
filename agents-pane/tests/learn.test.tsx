@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { fitSheet } from '../hooks/metrics'
+
 const PANE = {
   plugin: 'agents-pane',
   component: 'Pane',
@@ -394,4 +396,29 @@ test('fix rounds belong to the lane\'s own turn; waiting is the accent color; th
   // The main lane: model · time · tokens.
   expect(await ui.find({ type: 'Text', text: /^sonnet 5\.5 · .*tok$/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('model fit: the last finished turn gets a grade; a running turn shows it as "last turn"', async ($, on) => {
+  const env = await engine($, on)
+  // One small reply on Opus: a light turn, two tiers over.
+  env.stepUsage = usage(10, 200)
+  await $.turn.start({ text: 'what time is it', turnId: 't1' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1 })) {
+    // drain
+  }
+  // While the first turn runs, no grade yet.
+  expect((await texts($)).join('\n')).not.toContain('model fit')
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 4000, isAborted: false })
+  const t = await texts($)
+  expect(t).toContain('Opus · light turn · Haiku would likely do')
+  expect(t).toContain('go lighter')
+  const saved = env.store.get('turn-history') as Record<string, unknown>[]
+  expect(saved[0]).toMatchObject({ model: 'claude-opus-5-5', changed: 0 })
+  await $.turn.start({ text: 'next one please', turnId: 't2' })
+  expect(await texts($)).toContain('model fit (last turn)')
+  // The grading sheet lists the stored turn with an empty answer column.
+  const sheet = fitSheet(saved as never)
+  expect(sheet).toContain('| 1 |')
+  expect(sheet).toContain('| claude-opus-5-5 | 1 |')
+  expect(sheet).toContain('| light | over |  |')
 })

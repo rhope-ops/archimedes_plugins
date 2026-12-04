@@ -152,6 +152,16 @@ export function recordOf(live: LiveTurn, durationMs: number, endUsd: number | nu
   }
 }
 
+// The record with the main model and the count of files changed in the turn, for the model-fit grade.
+export function withFit(r: TurnRec, model: string, changed: number): TurnRec {
+  return { ...r, ...(model === '' ? {} : { model }), changed }
+}
+
+// Files changed (not only read) since `startedAt`.
+export function changedSince(list: readonly { state: string; at: number }[], startedAt: number): number {
+  return list.filter(f => f.state !== 'read' && f.at >= startedAt).length
+}
+
 // The list with one more record, newest last, at most KEEP_TURNS.
 export function pushTurn(records: readonly TurnRec[], r: TurnRec): TurnRec[] {
   return [...records, r].slice(-KEEP_TURNS)
@@ -175,3 +185,73 @@ export function cleanTurns(raw: unknown): TurnRec[] {
 
 // A number with a thousands separator, for the baseline table.
 export const num = (n: number | null) => (n === null ? 'n/a' : Math.round(n).toLocaleString('en-US'))
+
+// ---- Model fit: was the model the right size for the turn? A heuristic, not a measurement. ----
+
+// The model tiers, smallest first, and the size of turn each one fits.
+export type Tier = 'haiku' | 'sonnet' | 'opus' | 'fable'
+export type Need = 'light' | 'medium' | 'heavy'
+const TIER_RANK: Record<Tier, number> = { haiku: 1, sonnet: 2, opus: 3, fable: 4 }
+const NEED_RANK: Record<Need, number> = { light: 1, medium: 2, heavy: 3 }
+const NEED_TIER: Record<Need, string> = { light: 'Haiku', medium: 'Sonnet', heavy: 'Opus' }
+
+// The thresholds. Light: all of these at or under. Heavy: any of these over. Medium: the rest.
+// Tune them with /model-fit (the grading sheet); the seed baseline is median 7 calls, p90 53.
+export const FIT = {
+  light: { calls: 6, out: 4000, changed: 0, subs: 0 },
+  heavy: { calls: 40, out: 30000, changed: 8, subs: 2 },
+} as const
+
+export type FitSignals = { calls: number; out: number; changed: number; subs: number }
+export type ModelFit = { tier: Tier; need: Need; verdict: 'fits' | 'over' | 'under'; text: string }
+
+export function tierOf(model: string | null | undefined): Tier | null {
+  const m = /(fable|opus|sonnet|haiku)/i.exec(model ?? '')
+  return m ? (m[1]?.toLowerCase() as Tier) : null
+}
+
+export function needOf(s: FitSignals): Need {
+  const h = FIT.heavy
+  if (s.calls > h.calls || s.out > h.out || s.changed > h.changed || s.subs > h.subs) return 'heavy'
+  const l = FIT.light
+  if (s.calls <= l.calls && s.out <= l.out && s.changed <= l.changed && s.subs <= l.subs) return 'light'
+  return 'medium'
+}
+
+// "over" when the model is two or more tiers above the turn's size (Opus on a light turn); "under" when the
+// turn needs a larger tier than the model (Sonnet on a heavy turn); else "fits". Null for an unknown model.
+export function fitOf(model: string | null | undefined, s: FitSignals): ModelFit | null {
+  const tier = tierOf(model)
+  if (tier === null) return null
+  const need = needOf(s)
+  const gap = TIER_RANK[tier] - NEED_RANK[need]
+  const verdict = gap >= 2 ? 'over' : gap < 0 ? 'under' : 'fits'
+  const name = tier.charAt(0).toUpperCase() + tier.slice(1)
+  const text =
+    verdict === 'fits'
+      ? `${name} · ${need} turn`
+      : verdict === 'over'
+        ? `${name} · ${need} turn · ${NEED_TIER[need]} would likely do`
+        : `${name} · ${need} turn · try ${NEED_TIER[need]}`
+  return { tier, need, verdict, text }
+}
+
+// The grading sheet: the newest `n` stored turns with their signals and the grade, as a Markdown table
+// with an empty column for the person's own answer.
+export function fitSheet(records: readonly TurnRec[], n = 20): string {
+  const rows = records.slice(-n).map((r, i) => {
+    const f = r.model === undefined ? null : fitOf(r.model, { calls: r.calls, out: r.out, changed: r.changed ?? 0, subs: r.subs })
+    const when = new Date(r.startedAt).toISOString().slice(0, 16).replace('T', ' ')
+    return `| ${i + 1} | ${when} UTC | ${r.model ?? '?'} | ${r.calls} | ${Math.round(r.out / 100) / 10}k | ${r.changed ?? '?'} | ${r.subs} | ${f?.need ?? '?'} | ${f?.verdict ?? '?'} |  |`
+  })
+  if (rows.length === 0) return 'No stored turns yet. Finish a few turns, then run /model-fit again.'
+  return [
+    `Model fit grading sheet: the newest ${rows.length} turns. Thresholds now: light = calls ≤ ${FIT.light.calls}, output ≤ ${FIT.light.out}, no files changed, no subagents; heavy = calls > ${FIT.heavy.calls}, output > ${FIT.heavy.out}, files > ${FIT.heavy.changed} or subagents > ${FIT.heavy.subs}.`,
+    '',
+    '| # | Started | Model | Calls | Output | Files | Subagents | Size | Grade | Your model |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    ...rows,
+    '',
+    'Fill "Your model" with the model that the turn needed (haiku, sonnet, opus or fable). Send the table back to Claude to tune the thresholds.',
+  ].join('\n')
+}

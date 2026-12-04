@@ -7,6 +7,9 @@ import {
   briefOf,
   capLanes,
   cleanTurns,
+  fitOf,
+  fitSheet,
+  needOf,
   fixRounds,
   isCacheBreak,
   isOverP90,
@@ -142,4 +145,23 @@ test('file card helpers: type label, split path, left elision', async () => {
   expect(elideLeft('agents-pane/hooks', 24)).toBe('agents-pane/hooks')
   expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24)).toBe('…/folder/much/longer')
   expect(elideLeft('agents-pane/hooks/deep/folder/much/longer', 24).length).toBeLessThanOrEqual(24)
+})
+
+test('model fit: size of the turn, verdict by tier gap, unknown model gives none', async () => {
+  expect(needOf({ calls: 3, out: 1000, changed: 0, subs: 0 })).toBe('light')
+  expect(needOf({ calls: 3, out: 1000, changed: 1, subs: 0 })).toBe('medium')
+  expect(needOf({ calls: 41, out: 1000, changed: 0, subs: 0 })).toBe('heavy')
+  expect(needOf({ calls: 10, out: 1000, changed: 9, subs: 0 })).toBe('heavy')
+  const light = { calls: 2, out: 500, changed: 0, subs: 0 }
+  const heavy = { calls: 80, out: 50_000, changed: 12, subs: 3 }
+  expect(fitOf('claude-opus-5-5', light)?.verdict).toBe('over')
+  expect(fitOf('claude-sonnet-5-5', light)?.verdict).toBe('fits')
+  expect(fitOf('claude-haiku-5-5', light)?.verdict).toBe('fits')
+  expect(fitOf('claude-sonnet-5-5', heavy)?.verdict).toBe('under')
+  expect(fitOf('claude-sonnet-5-5', heavy)?.text).toBe('Sonnet · heavy turn · try Opus')
+  expect(fitOf('claude-opus-5-5', heavy)?.verdict).toBe('fits')
+  expect(fitOf('claude-fable-5-2', heavy)?.verdict).toBe('fits')
+  expect(fitOf('claude-fable-5-2', { calls: 10, out: 5000, changed: 2, subs: 0 })?.verdict).toBe('over')
+  expect(fitOf('some-other-model', light)).toBeNull()
+  expect(fitSheet([])).toContain('No stored turns yet')
 })
