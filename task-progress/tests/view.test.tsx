@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { GUTTER, ROLE_HEX, STATE_HEX, bar, cells, ease, fit, fitPath, meter, roleOf, row1, shortPath, splitPath, stateOf, sweep, verdict } from '../hooks/view'
+import { GUTTER, ROLE_HEX, STATE_HEX, advisorName, ago, bar, cells, ease, fit, fitPath, meter, roleOf, row1, shortPath, splitPath, stateOf, sweep, verdict } from '../hooks/view'
 
 // The test runner has timers; the mod's own types do not declare them.
 declare const setTimeout: (fn: (v?: unknown) => void, ms: number) => unknown
@@ -352,4 +352,49 @@ test('review fix: the bar keeps its fill when the estimate goes away mid-turn', 
   expect(Number(String(f?.props?.width).replace('%', ''))).toBeGreaterThan(15)
   expect(String(f?.props?.backgroundColor).startsWith(STATE_HEX.running)).toBe(true)
   await ui.unmount()
+})
+
+test('advisor name: alias or model ID, "Advisor" when unset', async () => {
+  expect(advisorName('fable')).toBe('Fable')
+  expect(advisorName('opus')).toBe('Opus')
+  expect(advisorName('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(advisorName('claude-fable-5-2[1m]')).toBe('Fable 5.2')
+  expect(advisorName(undefined)).toBe('Advisor')
+  expect(advisorName('')).toBe('Advisor')
+  expect([ago(3_000), ago(40_000), ago(240_000), ago(3_700_000)]).toEqual(['now', '40s', '4m', '1h'])
+})
+
+test('advisor chip: "✦ Fable 2 · 4m" after a call, on desktop and terminal', async ($, on) => {
+  const clock = { ms: 0 }
+  const calls = { n: 0 }
+  engine(on, clock, calls)
+  on('settings.read', () => ({ value: { advisorModel: 'fable' } }))
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: 'Refactor the parser module', turnId: 't1' })
+  calls.n = 2
+  clock.ms = 10_000
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1 })) {
+    // drain
+  }
+  clock.ms = 250_000
+  await $.tool.call({ tool: 'Bash', command: 'ls', description: 'List' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 1, model: 'claude-opus-5-5', messageCount: 2 })) {
+    // drain
+  }
+  const ui = await $.ui.mount({ ...BAND(140, 3), surface: 'desktop' })
+  const chip = await ui.find({ key: 'advisor' })
+  expect(chip).toBeDefined()
+  const parts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  expect(parts).toContain('Fable')
+  expect(parts).toContain('2')
+  await ui.unmount()
+
+  for (const cols of [30, 60, 100, 140]) {
+    const t = await $.ui.mount({ ...BAND(cols, 3), surface: 'terminal' })
+    const r = (await t.findAll({ type: 'Text' })).map(x => x.text ?? '').join('')
+    await t.unmount()
+    expect(`${cols}:${cells(r)}`).toBe(`${cols}:${cols}`)
+    if (cols >= 100) expect(r).toContain('✦ Fable 2 ·')
+    if (cols <= 30) expect(r).not.toContain('Fable')
+  }
 })

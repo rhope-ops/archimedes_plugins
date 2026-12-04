@@ -10,6 +10,9 @@ import {
   SPIN,
   STATE_HEX,
   STATE_NAMED,
+  ADVISOR_MARK,
+  advisorChip,
+  advisorName,
   bar,
   ease,
   fit,
@@ -25,7 +28,7 @@ import type { Change } from './tasks'
 
 // Change a tag when its value's fields change: it declines what an older version stored.
 const progress = atom({ plugin: 'task-progress', key: 'progress' } as const, null, {
-  shape: 'progress-9',
+  shape: 'progress-10',
 })
 const tasks = atom({ plugin: 'task-progress', key: 'tasks' } as const, [], { shape: 'tasks-3' })
 const now = atom({ plugin: 'task-progress', key: 'now' } as const, 0)
@@ -194,9 +197,14 @@ async function askGoal($: EngineInterface, turnId: string, text: string): Promis
 export const register: Register = on => {
   let ticker: { cancel: () => void } | undefined
   let cwd = ''
+  // The advisor's display name, from the `advisorModel` setting at session start.
+  let advisor = 'Advisor'
 
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
+    try {
+      advisor = advisorName(await $.settings.read({ key: 'advisorModel' }))
+    } catch {}
     await $.command.register({ name: 'progress', description: 'Show or hide the task progress band' })
     try {
       const saved = cleanRecords(await $.store.get(STORE_KEY))
@@ -274,6 +282,7 @@ export const register: Register = on => {
         fileRole: '',
         changed: [],
         advisor: 0,
+        advisorAt: 0,
       }))
       ticker?.cancel()
       ticker = await startTicker($)
@@ -294,7 +303,8 @@ export const register: Register = on => {
       const calls = (response.serverToolUses ?? []).filter(u => u.name === 'advisor').length
       if (calls > 0) {
         await update($, advisorSession, n => n + calls)
-        await patch($, p => (p.isRunning ? { ...p, advisor: p.advisor + calls } : p))
+        const at = await $.clock.now()
+        await patch($, p => (p.isRunning ? { ...p, advisor: p.advisor + calls, advisorAt: at } : p))
       }
     } catch {}
     return response
@@ -417,6 +427,8 @@ export const register: Register = on => {
     // One row, on every surface: the mark and clock, the goal, then "54% · ~2m left"; the bar is the
     // row's own background on desktop and phones, and a block bar on the terminal.
     const metrics = [percent, eta].filter(x => x !== '')
+    // The advisor chip: "✦ Fable 3 · 4m" (calls in this turn, time since the latest), only after a call.
+    const chip = advisorChip(advisor, p.advisor, Math.max(0, t - p.advisorAt))
 
     if (!isTerminal) {
       // Desktop and phones: the row is the bar. A soft tint of the state's color fills the row's
@@ -453,6 +465,15 @@ export const register: Register = on => {
           <Box key="goal" flexGrow={1} flexShrink={1} minWidth={0}>
             {tx('goal', goal, { weight: 'semibold', ...(p.isRunning ? {} : { dimColor: true }) })}
           </Box>
+          {chip !== null && (
+            <Box key="advisor" flexShrink={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+              {tx('advisor-mark', ADVISOR_MARK, { dimColor: true })}
+              {tx('advisor-name', chip.name, { weight: 'semibold' })}
+              {tx('advisor-count', chip.count, { weight: 'semibold' })}
+              {tx('advisor-dot', '·', { dimColor: true })}
+              {tx('advisor-age', chip.age, { dimColor: true })}
+            </Box>
+          )}
           {metrics.length > 0 && (
             <Box key="metrics" flexShrink={0} flexDirection="row" flexWrap="nowrap" columnGap={1}>
               {percent !== '' && tx('pct', percent, { weight: 'semibold' })}
@@ -477,8 +498,14 @@ export const register: Register = on => {
     }
     const inner = width - cellWidth(headT)
     let tailT = metrics.length > 0 ? ` ${metrics.join(' · ')}` : ''
+    // The chip comes first and gives way first when the row is narrow.
+    let chipT = chip === null ? '' : ` ${ADVISOR_MARK} ${chip.name} ${chip.count} · ${chip.age} `
     let barW = Math.min(20, Math.max(MIN_BAR, Math.floor(width * 0.2)))
-    let goalRoom = inner - barW - cellWidth(tailT) - 1
+    let goalRoom = inner - barW - cellWidth(tailT) - cellWidth(chipT) - 1
+    if (goalRoom < 6 && chipT !== '') {
+      chipT = ''
+      goalRoom = inner - barW - cellWidth(tailT) - 1
+    }
     if (goalRoom < 6) {
       // No room for the goal: the meter takes it, then the text gives way.
       goalRoom = 0
@@ -499,6 +526,7 @@ export const register: Register = on => {
         </Text>
         {goalT !== '' && <Text weight="bold">{goalT}</Text>}
         {space !== '' && <Text>{space}</Text>}
+        {chipT !== '' && <Text dimColor>{chipT}</Text>}
         {filled !== null ? <Text color={color}>{filled.fill}</Text> : <Text dimColor>{moving?.before ?? ''}</Text>}
         {filled !== null ? <Text dimColor>{filled.empty}</Text> : <Text color={color}>{(moving?.glow ?? '').replace(/[▒▓]/g, '█')}</Text>}
         {moving !== null && <Text dimColor>{moving.after}</Text>}
