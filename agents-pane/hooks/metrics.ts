@@ -157,10 +157,10 @@ export function withFit(r: TurnRec, model: string, changed: number): TurnRec {
   return { ...r, ...(model === '' ? {} : { model }), changed }
 }
 
-// Files with a change (a diff hunk) since `startedAt`. A read of a file changed in an earlier turn does not count.
-// A change with no line diff (a file too long, a notebook) keeps no hunk and is not counted.
-export function changedSince(list: readonly { hunks: readonly { at: number }[] }[], startedAt: number): number {
-  return list.filter(f => f.hunks.some(h => h.at >= startedAt)).length
+// Files with a change that worked since `startedAt`, also one with no line diff (a notebook). A read of a file
+// changed in an earlier turn does not count. Older entries with no `changedAt` fall back to their hunks.
+export function changedSince(list: readonly { changedAt?: number; hunks: readonly { at: number }[] }[], startedAt: number): number {
+  return list.filter(f => (f.changedAt ?? -1) >= startedAt || f.hunks.some(h => h.at >= startedAt)).length
 }
 
 // The list with one more record, newest last, at most KEEP_TURNS.

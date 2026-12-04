@@ -64,6 +64,8 @@ export type FileEntry = {
   by: Record<string, AgentFile>
   // True when this session created the file: its first change only added lines from line 1. Absent in older entries.
   isNew?: boolean
+  // When a change that worked last landed (a Read does not move it). Absent in older entries.
+  changedAt?: number
 }
 
 export type AgentFile = { state: 'read' | 'changed' | 'committed'; add: number; del: number; isActive: boolean }

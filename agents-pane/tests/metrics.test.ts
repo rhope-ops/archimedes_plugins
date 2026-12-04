@@ -201,4 +201,7 @@ test('review fixes: a read of a file changed earlier is not a change this turn; 
   let other = touch([], '/r/b.ts', 'main', 10, false)
   other = change(other, '/r/b.ts', 'main', 20, { lines: [{ kind: '-', n: 3, text: 'x' }, { kind: '+', n: 3, text: 'y' }], cut: 0 }, 1, 1)
   expect(changeMark(other[0] as never)).toBe('M')
+  // A change with no line diff (a notebook) still counts in its turn.
+  const nb = change([], '/r/n.ipynb', 'main', 700, null, 0, 0)
+  expect(changedSince(nb, 650)).toBe(1)
 })

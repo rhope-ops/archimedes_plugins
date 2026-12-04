@@ -95,6 +95,7 @@ export function change(
     state: 'changed',
     isActive: false,
     at,
+    changedAt: at,
     agents: withAgent(f.agents, agent),
     add: f.add + add,
     del: f.del + del,
