@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { changeMark, fileTree, splitRows } from '../hooks/files'
+import { change as changeFn, changeMark, fileTree, splitRows, touch as touchFn } from '../hooks/files'
 
 import {
   SEED,
@@ -8,6 +8,7 @@ import {
   baselineOf,
   briefOf,
   capLanes,
+  changedSince,
   cleanTurns,
   fitOf,
   fitSheet,
@@ -184,4 +185,20 @@ test('split rows: removed beside added, kept lines on both sides with the right 
   expect(changeMark({ del: 0, hunks: [{ lines: [{ kind: '+', n: 9, text: 'x' }] }] })).toBe('M')
   expect(changeMark({ del: 1, hunks: [] })).toBe('M')
   expect(fileTree([{ rel: 'b/x.ts' }, { rel: 'top.md' }, { rel: 'a/y.ts' }]).map(g => g.dir)).toEqual(['', 'a/', 'b/'])
+})
+
+test('review fixes: a read of a file changed earlier is not a change this turn; a new file stays A after an edit', async () => {
+  const change = changeFn
+  const touch = touchFn
+  let list = change([], '/r/a.ts', 'main', 100, { lines: [{ kind: '+', n: 1, text: 'a' }, { kind: '+', n: 2, text: 'b' }], cut: 0 }, 2, 0)
+  expect(changeMark(list[0] as never)).toBe('A')
+  list = change(list, '/r/a.ts', 'main', 200, { lines: [{ kind: '-', n: 2, text: 'b' }, { kind: '+', n: 2, text: 'B' }], cut: 0 }, 1, 1)
+  expect(changeMark(list[0] as never)).toBe('A')
+  list = touch(list, '/r/a.ts', 'main', 500, false)
+  expect(changedSince(list, 400)).toBe(0)
+  expect(changedSince(list, 150)).toBe(1)
+  // An existing file read first, then edited: M.
+  let other = touch([], '/r/b.ts', 'main', 10, false)
+  other = change(other, '/r/b.ts', 'main', 20, { lines: [{ kind: '-', n: 3, text: 'x' }, { kind: '+', n: 3, text: 'y' }], cut: 0 }, 1, 1)
+  expect(changeMark(other[0] as never)).toBe('M')
 })

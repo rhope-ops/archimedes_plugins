@@ -377,7 +377,9 @@ export const register: Register = on => {
         const m = await read($, metrics)
         if (m.live !== null) {
           const changed = changedSince(await read($, files), m.live.startedAt)
-          const rec = withFit(recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now()), m.mainModel, changed)
+          const base = recordOf(m.live, e.durationMs, (await read($, ledger)).sessionUsd, Date.now())
+          // Only a turn that ended with an answer is graded: a stopped turn's size says nothing about the task.
+          const rec = e.reason === 'answer' ? withFit(base, m.mainModel, changed) : base
           const fix = fixRounds(m.live.reviewers)
           await update($, metrics, cur => ({ ...cur, live: null, turns: [...cur.turns, { ...rec, n: (cur.turns[cur.turns.length - 1]?.n ?? 0) + 1, fix }].slice(-KEEP_SESSION) }))
           const list = pushTurn(await read($, history), rec)

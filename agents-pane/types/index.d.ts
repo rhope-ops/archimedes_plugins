@@ -62,6 +62,8 @@ export type FileEntry = {
   hunks: FileHunk[]
   // What each agent did to it: its own state, line counts and whether its tool runs on it now.
   by: Record<string, AgentFile>
+  // True when this session created the file: its first change only added lines from line 1. Absent in older entries.
+  isNew?: boolean
 }
 
 export type AgentFile = { state: 'read' | 'changed' | 'committed'; add: number; del: number; isActive: boolean }

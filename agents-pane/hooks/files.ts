@@ -90,6 +90,8 @@ export function change(
 ): FileEntry[] {
   return upsert(list, path, f => ({
     ...f,
+    // Decided once, at the first change: a later Edit of a file this session made keeps it new.
+    isNew: f.isNew ?? (f.state === 'read' && f.hunks.length === 0 && del === 0 && hunk !== null && hunk.lines.length > 0 && hunk.lines.every(l => l.kind === '+') && (hunk.lines[0]?.n ?? 1) === 1),
     state: 'changed',
     isActive: false,
     at,
@@ -167,7 +169,9 @@ export function elideLeft(dir: string, n: number): string {
 // ---- The file tree and the side-by-side diff (0.12.0) ----
 
 // A: the file was created in this session (every change only adds lines, from line 1). M: changed.
-export function changeMark(f: { hunks: readonly { lines: readonly DiffLine[] }[]; del: number }): 'A' | 'M' {
+export function changeMark(f: { hunks: readonly { lines: readonly DiffLine[] }[]; del: number; isNew?: boolean }): 'A' | 'M' {
+  // Set at the first change; older entries without it fall back to the hunks.
+  if (f.isNew !== undefined) return f.isNew ? 'A' : 'M'
   if (f.del > 0 || f.hunks.length === 0) return 'M'
   const first = f.hunks[0]?.lines.find(l => l.n !== null)?.n
   const onlyAdds = f.hunks.every(h => h.lines.every(l => l.kind === '+'))
