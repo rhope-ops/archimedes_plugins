@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentSnap, DiffLine, FileEntry, Ledger, LaneInfo, LiveTurn, Metrics, SkillLoad } from '../types'
 import { diff, lineOf } from './diff'
-import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, WRITES, change, commit, elideLeft, fileKind, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
+import { COMMIT, DIFF, READS, READ_CAP, ROLES, ROLE_HEX, ROLE_NAMED, SPLIT_MIN_COLUMNS, WRITES, change, changeMark, commit, elideLeft, fileKind, fileTree, splitRows, roleOf, splitPath, shortPath, touch, typeLabel, utf8Bytes } from './files'
 import type { Role } from './files'
 import { KEEP_SESSION, NO_LANE, capLanes, addSkill, baselineOf, briefOf, changedSince, cleanTurns, fitOf, fitSheet, fixRounds, withFit, isCacheBreak, isOverP90, num, pushTurn, recordOf, skillLoad, verdictOf, verdictText } from './metrics'
 import { addUsage, costRecord, isSafeId, limitsOf, since, snapOf, splitCells, splitTotal, sync, tokensText, usdText } from './pricing'
@@ -406,7 +406,9 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     await read($, tick)
     const l = await read($, ledger)
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Code, Text } = $.ui.resolve(e)
+    // Two columns of code (old | new) when the pane is wide; else one unified column.
+    const isSplit = e.surface !== 'terminal' && (e.props.bodyColumns ?? 0) >= SPLIT_MIN_COLUMNS
     const now = Date.now()
     const isTerminal = e.surface === 'terminal'
     // Colors by role (worker, reviewer, explore), fixed: the same role has the same color everywhere.
@@ -648,22 +650,51 @@ export const register: Register = on => {
                 </Text>
               </Box>
             )
+            // One line of code: syntax colors from the file's language; a word-marked line keeps its marks instead.
+            const codeOf = (x: { kind: ' ' | '+' | '-'; text: string; mark?: [number, number] }) =>
+              x.mark ? (
+                [
+                  <Text key="a" mono size="caption">{x.text.slice(0, x.mark[0])}</Text>,
+                  <Text key="m" mono size="caption" backgroundColor={x.kind === '+' ? DIFF.addMark : DIFF.delMark}>{x.text.slice(x.mark[0], x.mark[1])}</Text>,
+                  <Text key="z" mono size="caption">{x.text.slice(x.mark[1])}</Text>,
+                ]
+              ) : x.text === '' ? (
+                <Text mono size="caption">{' '}</Text>
+              ) : (
+                <Code source={x.text} path={f.path} wrap="truncate-end" />
+              )
+            if (isSplit) {
+              // Side by side: old on the left, new on the right, each with its own number gutter.
+              const side = (key: string, x: { n: number | null; kind: ' ' | '+' | '-'; text: string; mark?: [number, number] } | null) => {
+                const bg = x === null ? '#8a98ae14' : x.kind === '+' ? DIFF.addBg : x.kind === '-' ? DIFF.delBg : undefined
+                return (
+                  <Box key={key} flexDirection="row" flexWrap="nowrap" width="50%" flexShrink={1} minWidth={0} {...(bg ? { backgroundColor: bg } : {})}>
+                    <Box width={5} flexShrink={0}>
+                      <Text mono size="caption" dimColor wrap="clip">{x === null || x.n === null ? '' : String(x.n).padStart(4, ' ')}</Text>
+                    </Box>
+                    <Box flexDirection="row" flexWrap="nowrap" flexGrow={1} minWidth={0} overflow="hidden">
+                      {x === null ? null : codeOf(x)}
+                    </Box>
+                  </Box>
+                )
+              }
+              const pairs = splitRows(hk.lines)
+                .filter(() => shown++ < 60)
+                .map((r, li) => (
+                  <Box key={`s${hi}-${li}`} flexDirection="row" flexWrap="nowrap">
+                    {side('l', r.left)}
+                    {side('r', r.right)}
+                  </Box>
+                ))
+              return [head, ...pairs, ...(hk.cut > 0 ? [<Box key={`c${hi}`} paddingX={1}><Text dimColor size="caption">+{hk.cut} more lines</Text></Box>] : [])]
+            }
             const rows = hk.lines
               .filter(() => shown++ < 60)
               .map((x, li) => {
                 const bg = x.kind === '+' ? DIFF.addBg : x.kind === '-' ? DIFF.delBg : undefined
-                const markBg = x.kind === '+' ? DIFF.addMark : DIFF.delMark
                 const sign = x.kind === ' ' ? ' ' : x.kind
                 const n = x.n === null ? '' : String(x.n)
-                const text = x.mark ? (
-                  [
-                    <Text key="a" mono size="caption">{x.text.slice(0, x.mark[0])}</Text>,
-                    <Text key="m" mono size="caption" backgroundColor={markBg}>{x.text.slice(x.mark[0], x.mark[1])}</Text>,
-                    <Text key="z" mono size="caption">{x.text.slice(x.mark[1])}</Text>,
-                  ]
-                ) : (
-                  <Text mono size="caption">{x.text === '' ? ' ' : x.text}</Text>
-                )
+                const text = isTerminal ? <Text mono size="caption">{x.text === '' ? ' ' : x.text}</Text> : codeOf(x)
                 return (
                   <Box key={`l${hi}-${li}`} flexDirection="row" flexWrap="nowrap" {...(bg ? { backgroundColor: bg } : {})}>
                     <Box width={5} flexShrink={0}>
@@ -769,23 +800,37 @@ export const register: Register = on => {
             </Button>
           )}
           {!isTerminal && isCardOpen &&
-            changed.map(f => {
-              const rel = shortPath(f.path, cwd)
-              const { dir, name } = splitPath(rel)
-              const isShown = cardKey === f.path
-              return (
-                <Box key={`c-${f.path}`} flexDirection="column">
-                  <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
-                    <Text size="caption" weight="bold" dimColor>{`${fileKind(f.path)} `}</Text>
-                    <Text wrap="clip">{name}</Text>
-                    <Text dimColor size="footnote" wrap="clip">{` ${elideLeft(dir, 24)}`}</Text>
-                    <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
-                    <Text tabular size="footnote" color={DIFF.delFg}>{` −${f.del}`}</Text>
-                  </Button>
-                  {isShown && diffRows(f, null)}
-                </Box>
-              )
-            })}
+            // A tree: one row per folder, its files under it, each with A (added) or M (changed).
+            fileTree(changed.map(f => ({ f, rel: shortPath(f.path, cwd) }))).map(g => (
+              <Box key={`g-${g.dir}`} flexDirection="column">
+                {g.dir !== '' && (
+                  <Box key={`gd-${g.dir}`} flexDirection="row" flexWrap="nowrap" columnGap={1}>
+                    <Text dimColor size="footnote">▾</Text>
+                    <Text dimColor size="footnote" mono wrap="end" maxLines={1}>
+                      {elideLeft(g.dir, 48)}
+                    </Text>
+                  </Box>
+                )}
+                {g.files.map(({ f, rel }) => {
+                  const { name } = splitPath(rel)
+                  const isShown = cardKey === f.path
+                  const mark = changeMark(f)
+                  return (
+                    <Box key={`c-${f.path}`} flexDirection="column" paddingLeft={g.dir === '' ? 0 : 2}>
+                      <Button key={`cb-${f.path}`} label={rel} onPress={() => update($, cardFile, v => (v === f.path ? '' : f.path))}>
+                        <Text size="caption" weight="bold" mono color={mark === 'A' ? DIFF.addFg : undefined} dimColor={mark === 'M'}>{`${mark} `}</Text>
+                        <Text size="caption" dimColor>{`${fileKind(f.path)} `}</Text>
+                        <Text wrap="clip" weight={isShown ? 'semibold' : undefined}>{name}</Text>
+                        <Text tabular size="footnote" color={DIFF.addFg}>{` +${f.add}`}</Text>
+                        <Text tabular size="footnote" color={DIFF.delFg}>{` −${f.del}`}</Text>
+                        {f.state === 'committed' && <Text size="footnote" dimColor>{' · committed'}</Text>}
+                      </Button>
+                      {isShown && diffRows(f, null)}
+                    </Box>
+                  )
+                })}
+              </Box>
+            ))}
         </Box>
       )
 

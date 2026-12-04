@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { changeMark, fileTree, splitRows } from '../hooks/files'
+
 import {
   SEED,
   addSkill,
@@ -164,4 +166,22 @@ test('model fit: size of the turn, verdict by tier gap, unknown model gives none
   expect(fitOf('claude-fable-5-2', { calls: 10, out: 5000, changed: 2, subs: 0 })?.verdict).toBe('over')
   expect(fitOf('some-other-model', light)).toBeNull()
   expect(fitSheet([])).toContain('No stored turns yet')
+})
+
+test('split rows: removed beside added, kept lines on both sides with the right offset', async () => {
+  const rows = splitRows([
+    { kind: ' ', n: 4, text: 'a' },
+    { kind: '-', n: 5, text: 'b' },
+    { kind: '+', n: 5, text: 'B' },
+    { kind: '+', n: 6, text: 'C' },
+    { kind: ' ', n: 6, text: 'd' },
+  ])
+  expect(rows.length).toBe(4)
+  expect(rows[1]).toMatchObject({ left: { text: 'b' }, right: { text: 'B' } })
+  expect(rows[2]).toMatchObject({ left: null, right: { text: 'C' } })
+  expect(rows[3]).toMatchObject({ left: { n: 6 }, right: { n: 7 } })
+  expect(changeMark({ del: 0, hunks: [{ lines: [{ kind: '+', n: 1, text: 'x' }] }] })).toBe('A')
+  expect(changeMark({ del: 0, hunks: [{ lines: [{ kind: '+', n: 9, text: 'x' }] }] })).toBe('M')
+  expect(changeMark({ del: 1, hunks: [] })).toBe('M')
+  expect(fileTree([{ rel: 'b/x.ts' }, { rel: 'top.md' }, { rel: 'a/y.ts' }]).map(g => g.dir)).toEqual(['', 'a/', 'b/'])
 })

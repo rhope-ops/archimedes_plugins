@@ -247,10 +247,14 @@ test('the files card: closed shows totals; open lists only changed files; a row 
   const row = await ui.find({ key: 'cb-/repo/agents-pane/hooks/deep/folder/much/longer/a.ts' })
   expect(row?.text).toContain('TS ')
   expect(row?.text).toContain('a.ts')
-  // The folder is cut from the left: its end stays.
-  expect(row?.text).toContain('…/')
-  expect(row?.text).toContain('longer')
-  expect(row?.text).not.toContain('agents-pane')
+  // A tree: the folder is its own row above its files; the file row holds the name and the mark (M: changed).
+  expect(row?.text).toMatch(/^M /)
+  expect(row?.text).not.toContain('longer')
+  const folder = await ui.find({ key: 'gd-agents-pane/hooks/deep/folder/much/longer/' })
+  expect(folder?.text).toContain('longer/')
+  // Folders A→Z, and a file at the top level comes first.
+  const keys = (await ui.findAll({ type: 'Box' })).map((x: { key?: string }) => x.key ?? '').filter((k: string) => k.startsWith('g-'))
+  expect(keys).toEqual(['g-', 'g-agents-pane/.claude-plugin/', 'g-agents-pane/hooks/deep/folder/much/longer/'])
   expect(row?.text).toContain('+1')
   expect(row?.text).toContain('−1')
   expect((await ui.find({ key: 'cb-/repo/README.md' }))?.text).toContain('MD ')
@@ -421,4 +425,39 @@ test('model fit: the last finished turn gets a grade; a running turn shows it as
   expect(sheet).toContain('| 1 |')
   expect(sheet).toContain('| claude-opus-5-5 | 1 |')
   expect(sheet).toContain('| light | over |  |')
+})
+
+test('file viewer: a new file is A; a wide pane shows the diff side by side with syntax colors', async ($, on) => {
+  const disk = new Map<string, string>([['/repo/src/app.ts', 'const a = 1\nconst b = 2\nconst c = 3\n']])
+  on('fs.read', (_: unknown, e: { path: string }) => {
+    const text = disk.get(e.path)
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await engine($, on, '/repo')
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'Write', file_path: '/repo/src/new.ts', content: 'export const x = 1\n' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/src/app.ts', old_string: 'const b = 2', new_string: 'const b = 20\nconst bb = 21' } as never)
+  const mount = async (cols: number) => $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: cols }, surface: 'desktop' })
+  let ui = await mount(120)
+  await ui.press({ key: 'fh' })
+  await ui.unmount()
+  ui = await mount(120)
+  expect((await ui.find({ key: 'cb-/repo/src/new.ts' }))?.text).toMatch(/^A /)
+  expect((await ui.find({ key: 'cb-/repo/src/app.ts' }))?.text).toMatch(/^M /)
+  await ui.press({ key: 'cb-/repo/src/app.ts' })
+  await ui.unmount()
+  // Wide: rows with a left and a right side; a line with no word mark is drawn by Code (syntax colors from the path).
+  ui = await mount(120)
+  expect(await ui.find({ key: 's0-0' })).toBeDefined()
+  const codes = await ui.findAll({ type: 'Code' })
+  expect(codes.length).toBeGreaterThan(0)
+  expect(codes.every((c: { props?: { path?: string } }) => c.props?.path === '/repo/src/app.ts')).toBe(true)
+  await ui.unmount()
+  // Narrow: one unified column, still with Code lines.
+  ui = await mount(50)
+  expect(await ui.find({ key: 's0-0' })).toBeUndefined()
+  expect((await ui.findAll({ type: 'Code' })).length).toBeGreaterThan(0)
+  await ui.unmount()
 })

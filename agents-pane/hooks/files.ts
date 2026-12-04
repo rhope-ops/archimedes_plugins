@@ -1,6 +1,6 @@
 // Pure parts of the file list: roles, the list's caps, and how a touch, a change and a commit update it.
 
-import type { AgentFile, FileEntry, FileHunk } from '../types'
+import type { AgentFile, DiffLine, FileEntry, FileHunk } from '../types'
 
 // What an agent does, by its type. Fixed colors per role (the task-progress band uses the same).
 export type Role = 'main' | 'worker' | 'reviewer' | 'explore'
@@ -163,3 +163,60 @@ export function elideLeft(dir: string, n: number): string {
   const slash = tail.indexOf('/')
   return `…${slash > 0 ? tail.slice(slash) : tail}`
 }
+
+// ---- The file tree and the side-by-side diff (0.12.0) ----
+
+// A: the file was created in this session (every change only adds lines, from line 1). M: changed.
+export function changeMark(f: { hunks: readonly { lines: readonly DiffLine[] }[]; del: number }): 'A' | 'M' {
+  if (f.del > 0 || f.hunks.length === 0) return 'M'
+  const first = f.hunks[0]?.lines.find(l => l.n !== null)?.n
+  const onlyAdds = f.hunks.every(h => h.lines.every(l => l.kind === '+'))
+  return onlyAdds && (first === undefined || first === null || first === 1) ? 'A' : 'M'
+}
+
+// Changed files grouped by folder, folders A→Z, files A→Z inside each. `rel` is the shown path.
+export function fileTree<T extends { rel: string }>(items: readonly T[]): { dir: string; files: T[] }[] {
+  const groups = new Map<string, T[]>()
+  for (const it of items) {
+    const at = it.rel.lastIndexOf('/')
+    const dir = at < 0 ? '' : it.rel.slice(0, at + 1)
+    groups.set(dir, [...(groups.get(dir) ?? []), it])
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
+    .map(([dir, files]) => ({ dir, files: [...files].sort((x, y) => x.rel.localeCompare(y.rel)) }))
+}
+
+// One side of a side-by-side row: the line number (null when unknown), its kind and text, its word mark.
+export type Side = { n: number | null; kind: ' ' | '+' | '-'; text: string; mark?: [number, number] }
+export type SplitRow = { left: Side | null; right: Side | null }
+
+// A unified hunk as side-by-side rows: a kept line on both sides, a run of removed lines beside the
+// run of added lines that follows it, paired top to bottom. Kept lines on the right are numbered by the
+// running offset of added less removed lines.
+export function splitRows(lines: readonly DiffLine[]): SplitRow[] {
+  const rows: SplitRow[] = []
+  let offset = 0
+  let k = 0
+  while (k < lines.length) {
+    const l = lines[k] as DiffLine
+    if (l.kind === ' ') {
+      rows.push({ left: { ...l }, right: { ...l, n: l.n === null ? null : l.n + offset } })
+      k++
+      continue
+    }
+    let r = k
+    while (r < lines.length && lines[r]?.kind === '-') r++
+    let s = r
+    while (s < lines.length && lines[s]?.kind === '+') s++
+    const del = lines.slice(k, r)
+    const add = lines.slice(r, s)
+    for (let i = 0; i < Math.max(del.length, add.length); i++) rows.push({ left: del[i] ? { ...(del[i] as DiffLine) } : null, right: add[i] ? { ...(add[i] as DiffLine) } : null })
+    offset += add.length - del.length
+    k = Math.max(s, k + 1)
+  }
+  return rows
+}
+
+// The pane is wide enough for two columns of code from this many cells.
+export const SPLIT_MIN_COLUMNS = 96
