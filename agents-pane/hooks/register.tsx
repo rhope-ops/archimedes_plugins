@@ -198,10 +198,18 @@ function multiChanges(edits: readonly Record<string, unknown>[], old: string | n
     const d = diff(from, to, text === null ? null : lineOf(text, from))
     if (text !== null) {
       const at = text.indexOf(from)
-      text = at < 0 || from === '' ? null : raw.replace_all === true ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length)
+      text = text === '' && from === '' ? to : at < 0 || from === '' ? null : raw.replace_all === true ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length)
     }
     return d
   })
+}
+
+// The most hunks one MultiEdit adds; more edits are joined into one hunk (40 lines, the rest counted as cut).
+const MULTI_HUNKS = 5
+function joined(cs: readonly Change[]): Change {
+  const lines = cs.flatMap(c => c?.lines ?? [])
+  const cut = cs.reduce((n, c) => n + (c?.cut ?? 0), 0)
+  return { lines: lines.slice(0, 40), cut: cut + Math.max(0, lines.length - 40), add: cs.reduce((n, c) => n + (c?.add ?? 0), 0), del: cs.reduce((n, c) => n + (c?.del ?? 0), 0) }
 }
 
 // Record a file tool call around its run: active while it runs, then read or changed with its diff.
@@ -216,7 +224,9 @@ async function trackFile($: EngineInterface, tool: string, args: Record<string, 
   pending.delete(path + '\u0000' + agent)
   // A MultiEdit is one hunk per edit, each numbered against the text the edits before it left, so the
   // line numbers (and the right side of the side-by-side view) match the file after each step.
-  const all = tool === 'MultiEdit' && Array.isArray(args.edits) ? multiChanges(args.edits as Record<string, unknown>[], old) : [changeOf(tool, args, old)]
+  const edits = tool === 'MultiEdit' && Array.isArray(args.edits) ? multiChanges(args.edits as Record<string, unknown>[], old) : null
+  // Past MULTI_HUNKS edits, one joined hunk, so a large MultiEdit cannot push the file's other hunks out of the cap.
+  const all = edits === null ? [changeOf(tool, args, old)] : edits.length > MULTI_HUNKS ? [joined(edits)] : edits
   await update($, files, list =>
     all.reduce((acc, c) => change(acc, path, agent, t, c === null ? null : { lines: c.lines, cut: c.cut }, c?.add ?? 0, c?.del ?? 0), list),
   )
