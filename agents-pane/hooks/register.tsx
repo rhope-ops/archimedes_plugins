@@ -183,22 +183,25 @@ function changeOf(tool: string, args: Record<string, unknown>, old: string | nul
     const d = diff(str(args.old_string), str(args.new_string), old === null ? null : lineOf(old, str(args.old_string)))
     return d
   }
-  if (tool === 'MultiEdit' && Array.isArray(args.edits)) {
-    const out: DiffLine[] = []
-    let add = 0
-    let del = 0
-    let cut = 0
-    for (const raw of args.edits as Record<string, unknown>[]) {
-      const d = diff(str(raw.old_string), str(raw.new_string), old === null ? null : lineOf(old, str(raw.old_string)))
-      out.push(...d.lines)
-      add += d.add
-      del += d.del
-      cut += d.cut
-    }
-    return { lines: out.slice(0, 40), cut: cut + Math.max(0, out.length - 40), add, del }
-  }
   if (tool === 'Write' && old !== null) return diff(old, str(args.content), 1)
   return null
+}
+
+// The diffs of a MultiEdit's edits, in order. Each edit is applied to the text before the next one is found,
+// as MultiEdit does (first match), so each hunk's numbers are those of the file at that step.
+function multiChanges(edits: readonly Record<string, unknown>[], old: string | null): Change[] {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '')
+  let text = old
+  return edits.map(raw => {
+    const from = str(raw.old_string)
+    const to = str(raw.new_string)
+    const d = diff(from, to, text === null ? null : lineOf(text, from))
+    if (text !== null) {
+      const at = text.indexOf(from)
+      text = at < 0 || from === '' ? null : raw.replace_all === true ? text.split(from).join(to) : text.slice(0, at) + to + text.slice(at + from.length)
+    }
+    return d
+  })
 }
 
 // Record a file tool call around its run: active while it runs, then read or changed with its diff.
@@ -209,9 +212,14 @@ async function trackFile($: EngineInterface, tool: string, args: Record<string, 
     await update($, files, list => touch(list, path, agent, t, false))
     return
   }
-  const c = changeOf(tool, args, pending.get(path + '\u0000' + agent) ?? null)
+  const old = pending.get(path + '\u0000' + agent) ?? null
   pending.delete(path + '\u0000' + agent)
-  await update($, files, list => change(list, path, agent, t, c === null ? null : { lines: c.lines, cut: c.cut }, c?.add ?? 0, c?.del ?? 0))
+  // A MultiEdit is one hunk per edit, each numbered against the text the edits before it left, so the
+  // line numbers (and the right side of the side-by-side view) match the file after each step.
+  const all = tool === 'MultiEdit' && Array.isArray(args.edits) ? multiChanges(args.edits as Record<string, unknown>[], old) : [changeOf(tool, args, old)]
+  await update($, files, list =>
+    all.reduce((acc, c) => change(acc, path, agent, t, c === null ? null : { lines: c.lines, cut: c.cut }, c?.add ?? 0, c?.del ?? 0), list),
+  )
 }
 
 // File text read before a change runs, by path and agent, until the change ends.

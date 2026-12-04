@@ -483,3 +483,28 @@ test('snapshot: THIS TURN rows and the files tree, in order', async ($, on) => {
   expect((await ui.find({ key: 'fit' }))?.text).toBe('model fitSonnet · medium turnfits')
   await ui.unmount()
 })
+
+test('MultiEdit: one hunk per edit, numbered against the file at that step; split rows do not repeat numbers', async ($, on) => {
+  const before = ['a', 'x', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'p', 'q', 'z'].join('\n') + '\n'
+  on('fs.read', () => ({ value: before }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  await engine($, on, '/repo')
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.tool.call({ tool: 'MultiEdit', file_path: '/repo/m.ts', edits: [{ old_string: 'x', new_string: 'x\ny' }, { old_string: 'p\nq', new_string: 'p\nQ' }] } as never)
+  const mount = async () => $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 120 }, surface: 'desktop' })
+  let ui = await mount()
+  await ui.press({ key: 'fh' })
+  await ui.unmount()
+  ui = await mount()
+  await ui.press({ key: 'cb-/repo/m.ts' })
+  await ui.unmount()
+  ui = await mount()
+  // Two hunks (one per edit): rows s0-* and s1-*.
+  expect(await ui.find({ key: 's0-0' })).toBeDefined()
+  expect(await ui.find({ key: 's1-0' })).toBeDefined()
+  // The second edit is found at line 11 after the first added a line: p is line 11, Q line 12.
+  const second = (await ui.findAll({ type: 'Box' })).filter((b: { key?: string }) => (b.key ?? '').startsWith('s1-')).map((b: { text?: string }) => b.text ?? '')
+  expect(second.join('|')).toContain('  11p')
+  expect(second.join('|')).toContain('  12Q')
+  await ui.unmount()
+})
