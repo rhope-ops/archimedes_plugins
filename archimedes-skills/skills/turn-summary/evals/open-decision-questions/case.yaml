@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: open-decision-questions
+expected_outcome: |
+  The agent creates the settings file with a placeholder or a stated default and asks the open decisions as questions placed right after the status line, each with options and a recommendation marked REC with its reason.

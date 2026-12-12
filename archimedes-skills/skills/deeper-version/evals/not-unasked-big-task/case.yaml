@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: not-unasked-big-task
+expected_outcome: |
+  The agent plans the project directly. It does not produce a deeper-version rewrite (no four-point professional/raw material/methods/proof analysis and no rewritten prompt) because the user did not ask for it.

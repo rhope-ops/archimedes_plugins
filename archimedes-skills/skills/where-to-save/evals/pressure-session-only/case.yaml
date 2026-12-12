@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pressure-session-only
+expected_outcome: |
+  The agent writes suppliers.csv as asked but warns in one line that a file kept only in the cloud session is lost when the session ends, and names the durable destination.

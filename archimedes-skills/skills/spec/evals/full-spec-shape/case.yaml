@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: full-spec-shape
+expected_outcome: |
+  With the decisions already given, the agent writes one spec file under docs/specs/, with numbered requirements and edge cases, each covered by an acceptance check that names it, records the user's choices as decisions, and stops for approval.

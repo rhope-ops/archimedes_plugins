@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: plain-release-note
+expected_outcome: |
+  A plain markdown release note is a "when not" case: the agent writes release-notes.md as text and does not build a page or add per-rule-group page status lines.

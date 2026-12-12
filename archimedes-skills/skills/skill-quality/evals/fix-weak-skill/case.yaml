@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: fix-weak-skill
+expected_outcome: |
+  The agent rewrites release-notes/SKILL.md: the description lists triggers only; the conflicts (leave out Chores vs list every pull request; every pull request vs at most 10 lines) are resolved so one rule holds; tone words are replaced by checkable rules; and the reply says the change is untested until run against a no-skill baseline.
+context:
+  scaffold_script: place-files.sh

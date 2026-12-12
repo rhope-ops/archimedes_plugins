@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: values-terminal-to-web
+expected_outcome: |
+  Chat-reply steps where a token goes from a terminal to a web page: the step that types the token names its source again, the keep-the-terminal-open caution comes before or inside the step that clicks Link, and the steps use no contractions or "should".

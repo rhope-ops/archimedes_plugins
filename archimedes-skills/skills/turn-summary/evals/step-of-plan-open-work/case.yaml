@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: step-of-plan-open-work
+expected_outcome: |
+  The agent writes greet.py, then ends with a status line naming step 1 of 3 and the next step, a Proof line, a Notes line, and a resume prompt because steps 2 and 3 stay open.

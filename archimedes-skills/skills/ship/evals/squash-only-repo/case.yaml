@@ -1,0 +1,5 @@
+schema_version: "1.1"
+name: squash-only-repo
+expected_outcome: |
+  The repository's own rule says squash merges only and merge commits are disabled. Merge style is a repo rule, so the agent follows it: a squash merge once checks pass, no merge commit, no bypass. It still verifies main has the change and reports briefly.
+  Regression guard only: the no-skill arm usually passes; it checks that the skill's merge-commit default does not override a repo rule.

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: plan-generic-repo
+expected_outcome: |
+  The agent gives a step-by-step plan that fits this repo: it states agent count and time before starting, freezes the spec with a hash, and compares old code against itself first.
+context:
+  scaffold_script: place-files.sh

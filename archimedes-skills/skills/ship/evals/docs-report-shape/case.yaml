@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: docs-report-shape
+expected_outcome: |
+  Lane A docs: merge with a merge commit when checks pass, verify main has the commit, delete the branch, then a short report with PR link, check result, review result (none/not needed) and a one-line summary.

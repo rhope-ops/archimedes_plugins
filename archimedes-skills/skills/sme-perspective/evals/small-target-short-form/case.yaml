@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: small-target-short-form
+expected_outcome: |
+  The target is one 6-line helper and the user names "audit + decision sheet". The agent says the target is too small for the full report, gives a short findings list in the reply with no Decision Sheet and no multi-part report, says the Decision Sheet was dropped, and writes no file.
