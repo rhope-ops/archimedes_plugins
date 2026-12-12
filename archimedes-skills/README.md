@@ -22,7 +22,7 @@ This folder is not in `.claude-plugin/marketplace.json`, on purpose. claude.ai s
 | sme-perspective | An adversarial expert audit (asked only) |
 | spec | A spec before a build |
 | turn-summary | The status line and report at the end of a work turn |
-| ui-design | The look of a UI, with 4 third-party design packs (see its `THIRD_PARTY_NOTICES.md`) |
+| ui-design | The look of a UI, with 4 third-party design packs (see its `THIRD_PARTY_NOTICES.md`; each pack folder has its `LICENSE`) |
 | where-to-save | Where a deliverable goes |
 
 Repo-specific skills (personal-data, verify, deliver, round, app-ui and others) stay in their repositories.
@@ -35,4 +35,4 @@ Repo-specific skills (personal-data, verify, deliver, round, app-ui and others) 
    cd archimedes-skills/skills && zip -r /tmp/audit.zip audit
    ```
 
-2. Open https://claude.ai/customize/skills/yours. Open the old copy, choose **...** > **Delete**, then upload the zip.
+2. Open https://claude.ai/customize/skills/yours. If an old copy is there, open it and choose **...** > **Delete**. Then upload the zip.
