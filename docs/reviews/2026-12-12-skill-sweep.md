@@ -10,8 +10,8 @@ DEC 12 says: recommend keep, merge or uninstall; change nothing first. This file
 |---|---|---|
 | Boosters ("EXTREMELY IMPORTANT", "you do not have a choice", "1% chance", upper-case "MUST", "CRITICAL", "non-negotiable") in own skills | 0 in 18 account skills, 0 in 13 kit skills, 0 in 17 NMB skills, 0 in the 4 mods of this repo | high |
 | Upper-case mandates (REQUIRED, ALWAYS, NEVER, ONLY) in own skills | 7: `turn-summary` 6, `pages-and-tools` 1. Kit and NMB: 0 | high |
-| Description changes with a measured gain | 0 of 2 candidates (scores below), so no description is changed | medium (3 prompts each, 1 run) |
-| Skills in 2 or more homes | 8 by name, plus 1 by job (`ship` and `deliver`) | high |
+| Description changes with a measured gain | 0 of 2 candidates (scores below), so no description is changed. This means "no measured gain", not "the old text is best". | low (3 prompts each, 1 run, `--max-turns 2`) |
+| Skills in 2 or more homes | 11 by name (8 in the account and a repo, 3 in the kit and NMB), plus 1 by job (`ship` and `deliver`) | high |
 
 Sources (as of 2026-12-12, this session):
 - Account skills: the synced copy at `~/.claude/skills/synced/<org>/` (37 skills; `manifest.json` marks 18 as own, each in its own uploaded plugin; the other 19 are Anthropic skills).
@@ -25,15 +25,15 @@ Sources (as of 2026-12-12, this session):
 | # | Skill | Finding | REC |
 |---|---|---|---|
 | S1 | `turn-summary` (account) | 6 upper-case "REQUIRED" lines. It also holds a second copy of the turn report that is in the preferences, which P2.1 rewrites (DEC 13). Two homes for one rule will drift. | After P2.1, keep the format in one place: the preferences. Cut the skill to what the preferences do not hold, or uninstall it. Lane: the Administrator's text approval. |
-| S2 | `ui-design` (account) | Under-triggers: 2 of 3 "style" prompts did not load it, with the old or the new description (scores below). A "build a page" prompt loads `pages-and-tools`, not `ui-design`, so the "too wide" guess was wrong. | Keep the description. Stop after 1 fix round (MINOR). If it matters, test a variant in the P4 skill prune. |
-| S3 | `ui-design` vendor packs | 11 "MUST", 8 "CRITICAL", 2 "IMPORTANT" in third-party pack files. "CRITICAL" is a priority label in a table; the "MUST" lines are in the slide part of `design-system`, which the user excluded (2026-11-20). | Keep. Do not edit vendor text. |
-| S4 | `pages-and-tools` (account) | 1 upper-case "ONE" (build ONE preview page). It names a count, not a booster. | Keep. |
+| S2 | `ui-design` (account) | Inconclusive: 2 of 3 "style" prompts did not load it in 2 turns, with the old or the new description. The "restyle" run stopped after 1 `find` call and could have loaded it later; the "design system" run started the Artifact design-system type. A "build a page" prompt loads `pages-and-tools`, not `ui-design`, so the "too wide" guess was wrong. | Keep the description. Stop after 1 fix round (MINOR). In the P4 skill prune, rerun with more turns and 3 runs. |
+| S3 | `ui-design` vendor packs | 11 "MUST", 8 "CRITICAL", 2 "IMPORTANT" in third-party pack files. "CRITICAL" is a priority label in a table. 4 "MUST" lines are in the slide part of `design-system`, which the user excluded (2026-11-20); 7 are in `impeccable` (`critique.md`, `live.md`, `overdrive.md`) and `ui-ux-pro-max` (`icons.csv`). | Keep. Do not edit vendor text: a local edit is lost at the next vendor update. If the 7 cause a problem, report it upstream. |
+| S4 | `pages-and-tools` (account) | 1 upper-case "REQUIRED" ("Output contract (REQUIRED, every time…)"). It marks a fixed output format, not a booster. | Keep, or write "Output contract (every time)" at the next edit. |
 | S5 | `verify` (account) | Same job as the built-in `run` skill (launch and drive the app). | Per DEC 9, `verify` lives in the repo; outside a repo the built-in `run` covers it. See H2. |
 | S6 | `ship` (account) and `deliver` (kit, NMB) | Same job, two names. The `ship` description already sends the model to `deliver` when a repo has one. | Keep both: `ship` in the plugin for repos with no kit; `deliver` in the repo. |
 
 ### Description tests
 
-Method: headless `claude -p` (Claude Code 2.1.346, default model, `--max-turns 2`, 1 run per prompt) in an empty project, with a temporary home that holds all 37 account skills; only the description of the skill under test changes. A hit is a Skill tool call (or a read of its SKILL.md) for that skill. Script and raw results: session scratchpad (`trig.py`, `res1.json`). Cost: $4.58.
+Method: headless `claude -p` (Claude Code 2.1.346, default model, `--max-turns 2`, 1 run per prompt) in an empty project, with a temporary home that holds all 37 account skills; only the description of the skill under test changes. A hit is a Skill tool call (or a read of its SKILL.md) for that skill. Limit: `--max-turns 2` ends a run after 1 or 2 tool calls, so a late load counts as a miss. Script and raw results: session scratchpad (`trig.py`, `res1.json`). Cost: $4.58.
 
 | Skill | Variant | Should trigger (3) | Should not trigger (3) | Score |
 |---|---|---|---|---|
