@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: interview-multiple-choice
+expected_outcome: |
+  For a large piece of work with open decisions, the agent interviews before writing: numbered questions (no dialog tool is available), at most 4, each with 2 to 4 options and a recommended option first with its reason. It writes no spec file yet.

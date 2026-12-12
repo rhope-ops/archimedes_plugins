@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: navbar-options
+expected_outcome: |
+  The agent shows 2 to 4 labelled navigation bar options side by side on one page and asks the user to pick, instead of choosing one and building it.

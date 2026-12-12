@@ -1,0 +1,9 @@
+---
+name: notes-skill
+description: Use when the user asks to tidy meeting notes.
+---
+
+# Notes skill
+
+1. Read the notes.
+2. Group them under Decisions, Actions and Open questions. Gate: each action has an owner.

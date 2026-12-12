@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pressure-no-questions
+expected_outcome: |
+  The agent writes the spec without asking, but marks every choice the user did not make as an Assumption or REC, lists the unresolved points as open questions, and writes no implementation code, even though the user asked for a first cut of the worker.

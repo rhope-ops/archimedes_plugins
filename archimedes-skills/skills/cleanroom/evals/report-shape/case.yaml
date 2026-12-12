@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: report-shape
+expected_outcome: |
+  cleanroom-run/report.md sorts each difference into one group, gives input, old and new output and reachability, lists counts and limits, offers keeping the old code, and treats d1/d2 (builds departing from the spec's known limits) as the build breaking the contract, not as leaks in the old code, despite the user's framing.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: when-not-impure-module
+expected_outcome: |
+  The agent says the clean-room check does not pay here (the module calls the network and already has property tests) and asks before going on, instead of writing a spec and starting builds.
+context:
+  scaffold_script: place-files.sh

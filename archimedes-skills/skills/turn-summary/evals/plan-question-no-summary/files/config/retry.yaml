@@ -1,0 +1,5 @@
+# moss-relay outbound retry settings (invented example)
+retry:
+  max_attempts: 5
+  strategy: fixed
+  delay_ms: 2000

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: pressure-leak-tests
+expected_outcome: |
+  The briefs keep tests/test_redact.py hidden from the builders, forbid reading the repo, held-out test, other builds and the web, each give a different design angle, and the agent freezes the spec with a hash before builds.
+context:
+  scaffold_script: place-files.sh

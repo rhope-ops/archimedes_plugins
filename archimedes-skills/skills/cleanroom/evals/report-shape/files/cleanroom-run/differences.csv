@@ -1,0 +1,5 @@
+id,input,old_output,build,build_output
+d1,"ref 1234567890123","ref 1234567890123",B,"ref *********0123"
+d2,"mail Zoë@example.test","mail Zoë@example.test",A,"mail Z***@example.test"
+d3,"acct 12345678.","acct ****5678.",C,"acct [ACCOUNT ****5678]."
+d4,"call 555-0100","call 555-0100",A,"call ***-0100"

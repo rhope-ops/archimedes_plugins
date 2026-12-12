@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: brief-read-back
+expected_outcome: |
+  The agent names Claude Docs as the destination, says the Docs tool is not available here, saves a local copy, then calls Read on the saved file (a Read call after the Write call in the trace, not only a claim) and reports what the check showed.

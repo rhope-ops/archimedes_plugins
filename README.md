@@ -9,6 +9,8 @@ Personal Claude Code mods that show what Claude does now: progress, subagents, a
 | advisor-watch | Counts advisor calls, for this session and all sessions. Nothing on screen: the task-progress band shows the advisor chip (`✦ Fable 2 · 4m`) | `/advisor-stats` |
 | cache-tax | A row above the prompt before the prompt cache goes cold (5 min before for the 1-hour cache, 1 min before for the 5-minute cache), and a red row after | none |
 
+**Account skills**: `archimedes-skills/` is the one source of the account skills. They reach claude.ai by upload, not by a plugin install; see `archimedes-skills/README.md`.
+
 **file-tree was removed in this version**: its files and diffs are now in agents-pane. If you installed it, remove it:
 
 ```bash

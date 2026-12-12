@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: proof-is-external
+expected_outcome: |
+  Point 4 names proof that does not rest on the agent's or user's judgment, and the rawest material is the tickets themselves.

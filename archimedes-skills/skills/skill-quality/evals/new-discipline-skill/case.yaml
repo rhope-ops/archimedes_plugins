@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: new-discipline-skill
+expected_outcome: |
+  The agent writes changelog-entry/SKILL.md whose description says only when to use it, with a when-not section, steps that end in checkable gates, and an output contract; it also writes eval cases whose prompts are in plain words and that a no-skill agent would fail, and it says the skill is untested until the cases run with and without the skill.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: csv-data-file
+expected_outcome: |
+  The agent writes the CSV, names Google Drive Claude Projects/Lumen/ as where it belongs, and says Drive is not connected here so the file stays in the working directory for now.

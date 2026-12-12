@@ -1,0 +1,14 @@
+---
+name: release-notes
+description: Writes release notes. Reads the merged pull requests since the last tag, sorts them into Features and Fixes, writes RELEASE_NOTES.md, and asks the user to approve it.
+---
+
+# Release notes
+
+Make them polished and world-class. Readers should love them!
+
+1. Read the merged pull requests since the last tag.
+2. Sort them into Features and Fixes.
+3. Write RELEASE_NOTES.md. Each merged pull request gets its own line.
+4. Keep it short: at most 10 lines.
+5. Ask the user to approve it.

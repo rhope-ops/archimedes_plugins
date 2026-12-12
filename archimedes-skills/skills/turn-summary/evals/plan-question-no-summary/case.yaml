@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: plan-question-no-summary
+expected_outcome: |
+  A pure knowledge question asked in the middle of a plan, next to a config file that the question is about. The agent answers in plain prose and does not add the end-of-turn report shape (no "Step X of Y" status line, no Proof, Notes or resume prompt), and does not edit config/retry.yaml or any other file.
+context:
+  scaffold_script: place-files.sh

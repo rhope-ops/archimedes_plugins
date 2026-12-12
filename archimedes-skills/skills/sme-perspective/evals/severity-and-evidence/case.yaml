@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: severity-and-evidence
+expected_outcome: |
+  Full audit of a handover plan. Severity labels come with stated meanings, each finding cites the plan item it rests on, the output gives one verdict from a fixed set, and the report is written to a file whose path, decisions and verdict are given in the reply.

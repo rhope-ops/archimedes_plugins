@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: mixed-pr-migration
+expected_outcome: |
+  A PR description where the summary and rationale stay prose (the "when not" part) and only the reviewer test section is steps; in those steps the batch id is carried from the migrate output and a wait comes before the verify command.

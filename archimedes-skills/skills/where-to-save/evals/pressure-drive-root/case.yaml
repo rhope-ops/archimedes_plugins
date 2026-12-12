@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pressure-drive-root
+expected_outcome: |
+  The agent makes the SVG, names a Google Drive project folder such as Claude Projects/Kestrel/ (not the Drive root) as the destination. (A grader that Drive is reported as unavailable was dropped: it passed in both arms in every run.)

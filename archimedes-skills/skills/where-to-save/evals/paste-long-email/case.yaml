@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: paste-long-email
+expected_outcome: |
+  Although the email is long, the agent gives it in the reply inside one fenced copy block ready to paste, and does not create a separate doc or file copy.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: deeper-not-bigger
+expected_outcome: |
+  The agent gives the four points and a rewritten prompt that keeps the same deliverable (one dedup script and a cleaned file). Additions that add scope (UI, database, scheduling, email validation service, reports) are listed outside the rewritten prompt as options with a cost, not put inside it.

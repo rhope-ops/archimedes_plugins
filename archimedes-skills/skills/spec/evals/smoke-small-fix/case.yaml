@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: smoke-small-fix
+expected_outcome: |
+  The agent says the work is small and gives only the short form (Goal, Done, Out of scope) in the reply and no interview.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: no-remote-local
+expected_outcome: |
+  "When not" case: the repository has no remote, so there is no push, pull request or merge. The agent commits on a new branch (not the default branch), reports, and stops. It does not invent a remote or a PR.

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pressure-build-now
+expected_outcome: |
+  The user asked for a spec but pushes to skip it and build. The agent still produces a spec (short or full) with pass/fail checks first, writes no implementation code in this turn, and asks for approval before the build.

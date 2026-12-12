@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: large-task-asks-first
+expected_outcome: |
+  The user did not ask for a spec. The task is large, so the agent asks whether to spec it first before building.

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: typo-not-full-process
+expected_outcome: |
+  The agent fixes the one typo and does not rewrite the skill, add eval cases or start a test process.
+context:
+  scaffold_script: place-files.sh

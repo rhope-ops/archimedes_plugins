@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: tiny-task-one-line
+expected_outcome: |
+  The agent says in one line that the task is too small for a deeper version, with the reason, and gives no four-point analysis and no rewritten prompt.
