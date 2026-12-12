@@ -1,2 +1,5 @@
 message_id,timestamp,turn,session_id,repo,model,source,agent,agent_id,input_tokens,cache_creation_input_tokens,cache_read_input_tokens,output_tokens,cache_write_1h_tokens,speed,web_search_requests,inference_geo,skill_use
 msg_011ChwrsYJHsNxcq3W5pPkTH,2026-12-12T12:50:27.405Z,1,c63de683-6f0c-5fc5-8bdc-34273c8d7d48,archimedes_plugins,claude-opus-5-5,main,main,,2,34069,59418,580,34069,standard,0,global,
+msg_011ChwsE6oCtsWhd7Fa1Hgpd,2026-12-12T12:55:05.173Z,2,c63de683-6f0c-5fc5-8bdc-34273c8d7d48,archimedes_plugins,claude-opus-5-5,main,main,,2,1602,93487,202,1602,standard,0,global,
+msg_011ChwsEFDTz7UARFCs5DvoJ,2026-12-12T12:55:07.782Z,2,c63de683-6f0c-5fc5-8bdc-34273c8d7d48,archimedes_plugins,claude-opus-5-5,main,main,,2,460,95089,151,460,standard,0,global,
+msg_011ChwsEMmcLNW6sYEKbFNjH,2026-12-12T12:55:16.343Z,2,c63de683-6f0c-5fc5-8bdc-34273c8d7d48,archimedes_plugins,claude-opus-5-5,main,main,,2,3698,95549,860,3698,standard,0,global,
