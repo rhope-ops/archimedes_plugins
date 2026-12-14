@@ -80,7 +80,7 @@ Assumptions that nobody checked are drift that has not happened yet.
 ## Step 5: record
 
 1. Write `docs/reviews/YYYY-MM-DD-bloat-audit.md` (or the place the project names): the before/after table, findings by category with evidence, fixes made, proposals for the user, the assumption table, the tech-debt register.
-2. Update the baseline file: the date, the commit on main after the fixes, the report path, and new timing baselines (the lanes as "Record a baseline" above says). A new ignore pattern for the scans is a proposal: it hides files from the scan.
+2. Update the baseline file: the date, the commit on main after the fixes, the report path, and new timing baselines (the lanes as "Record a baseline" in `SKILL.md` says). A new ignore pattern for the scans is a proposal: it hides files from the scan.
 3. Log the audit in the project log, if the project has one (milestone; a breakthrough when a fix removes a blocker or saves 25%+ time).
 4. Ask the user the open questions together, each with options and a recommendation. Removal proposals: make the 5 with the largest saving on a second branch and open one pull request for them, one commit for each item, with a table in its text: what, where, why it exists (or "not found"), evidence it is unused, saving, risk. Ask the user to approve each item in a question dialog, drop the commits that are not approved, then deliver it with the project's delivery steps. List the other proposals in the report for the next audit; a long list is not approved, so it removes nothing.
 
