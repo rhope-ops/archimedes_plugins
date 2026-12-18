@@ -1,5 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
+declare const setTimeout: (f: () => void, ms: number) => unknown
+const settle = () => new Promise<void>(r => setTimeout(() => r(), 30))
+
 import { allWaits, board, ciOf, counts, lookOf, parseSessions, prOf, shortTitle, sourceOf, waitOf } from '../hooks/fleet'
 
 // All data here is invented.
@@ -55,18 +58,20 @@ const CHECKS: Record<string, unknown> = {
   web: { check_runs: [...Array(7)].map(() => ({ status: 'completed', conclusion: 'success' })).concat([{ status: 'completed', conclusion: 'failure' }, { status: 'completed', conclusion: 'failure' }]) },
 }
 
-type Env = { placeReason?: string; list: unknown[] | 'error'; ghCalls: string[]; opens: { title?: string }[]; open: boolean; tools: Map<string, unknown>; files: Map<string, string> }
+type Env = { now: number; placeReason?: string; sid: string; ghFail: boolean; sleepMs: number; shape: boolean; list: unknown[] | 'error'; ghCalls: string[]; opens: { title?: string }[]; open: boolean; tools: Map<string, unknown>; files: Map<string, string> }
 
 async function engine($: any, on: any, list: unknown[] | 'error' = FLEET): Promise<Env> {
-  const env: Env = { list, ghCalls: [], opens: [], open: false, tools: new Map(), files: new Map() }
+  const env: Env = { now: NOW, sid: 'sess-1', ghFail: false, sleepMs: 3000, shape: false, list, ghCalls: [], opens: [], open: false, tools: new Map(), files: new Map() }
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
   on('tool.register', (_: unknown, e: { name: string }) => (env.tools.set(e.name, e), { value: { tool: `mcp__agents-pane__${e.name}` } as never }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('clock.every', () => ({ value: undefined }))
   on('clock.after', () => ({ value: undefined }))
+  // A call's time limit: long enough that every stubbed call answers first.
+  on('clock.sleep', () => new Promise(r => setTimeout(() => r({ value: undefined }), env.sleepMs)))
   on('session.end', (_: unknown, e: { sessionId?: string }) => ({ sessionId: e.sessionId ?? 'sess-1' }))
-  on('clock.now', () => ({ value: NOW }))
-  on('session.id', () => ({ value: 'sess-1' }))
+  on('clock.now', () => ({ value: env.now }))
+  on('session.id', () => ({ value: env.sid }))
   on('agent.list', () => ({ value: [] as never }))
   on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: 1.5 } } as never }))
   on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
@@ -81,6 +86,7 @@ async function engine($: any, on: any, list: unknown[] | 'error' = FLEET): Promi
   on('mcp.call', (_: unknown, e: { server: string; tool: string; args: Record<string, unknown> }) => {
     if (e.server !== 'claude-code-remote') throw new Error('unknown server')
     if (e.tool === 'list_sessions') {
+      if (env.shape) return { value: { content: [{ type: 'text', text: '{"sessions":[]}' }] } }
       if (env.list === 'error') return { value: { content: [{ type: 'text', text: 'server not connected' }], isError: true } }
       return { value: { content: [{ type: 'text', text: JSON.stringify({ ccr: { data: env.list } }) }] } }
     }
@@ -97,6 +103,7 @@ async function engine($: any, on: any, list: unknown[] | 'error' = FLEET): Promi
   on('process.run', (_: unknown, e: { argv: string[] }) => {
     const path = e.argv[2] ?? ''
     env.ghCalls.push(path)
+    if (env.ghFail) return { value: { exitCode: 1, stdout: '', stderr: 'API rate limit exceeded' } }
     const repo = /^repos\/example-org\/([a-z]+)\//.exec(path)?.[1] ?? ''
     const out = path.includes('/pulls?') ? PULLS[repo] : CHECKS[repo]
     return { value: out === undefined ? { exitCode: 1, stdout: '', stderr: 'not found' } : { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
@@ -205,7 +212,7 @@ test('text render: the full pane with waits and a fleet (invented data)', async 
 test('the skip list: a nomos child shows "not checked" and gets no GitHub call', async ($, on) => {
   const env = await engine($, on, [child('F6', 'Nomos · relock · 2026-12-18', 'WORKING', 5)])
   await poll($)
-  await new Promise(r => setTimeout(r, 20))
+  await settle()
   expect((await texts($)).join(' ')).toContain('not checked')
   expect(env.ghCalls).toEqual([])
 })
@@ -229,10 +236,10 @@ test('waits_add and waits_done: add, refuse bad input, remove', async ($, on) =>
 test('fleet unavailable: a dim line, never a blank, after a good read', async ($, on) => {
   const env = await engine($, on)
   await poll($)
-  await new Promise(r => setTimeout(r, 20))
+  await settle()
   env.list = 'error'
   await poll($)
-  await new Promise(r => setTimeout(r, 20))
+  await settle()
   const t = (await texts($)).join(' | ')
   expect(t).toContain('Fleet unavailable: server not connected')
   // The last good rows stay.
@@ -292,4 +299,55 @@ test('an open that the surface does not place says why', async ($, on) => {
   env.placeReason = 'no-surface: no surface is attached'
   const r = await $.command.run({ command: 'agents-pane', args: '' } as never)
   expect(String((r as { text?: string }).text)).toBe('The pane waits to be shown: no-surface: no surface is attached')
+})
+
+
+test('a failed GitHub read keeps the last good PR and CI', async ($, on) => {
+  const env = await engine($, on, [child('A1', 'Billing · ledger fix · 2026-12-18', 'WORKING', 2)])
+  await poll($)
+  expect((await texts($)).join(' ')).toContain('✓ CI')
+  env.ghFail = true
+  env.now = NOW + 5 * 60_000
+  await poll($)
+  const t = (await texts($)).join(' ')
+  expect(t).toContain('#212')
+  expect(t).toContain('✓ CI')
+})
+
+test('an unknown answer shape shows the line even before any good read; a missing server shows no Fleet', async ($, on) => {
+  const env = await engine($, on, [])
+  env.shape = true
+  await poll($)
+  expect((await texts($)).join(' ')).toContain('Fleet unavailable: the session list came back in an unknown shape')
+})
+
+test('a session with no session server (a local one) shows no Fleet section and no error', async ($, on) => {
+  await engine($, on, 'error')
+  await poll($)
+  expect(await render($)).toBe('Waits on me\nNothing waits on you.')
+})
+
+test('/clear: the new session record never carries the old session turns', async ($, on) => {
+  const env = await engine($, on, [])
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 1, isAborted: false, usage: { input_tokens: 1, output_tokens: 1 } } as never)
+  await $.session.end({ reason: 'exit' } as never)
+  expect(JSON.parse(env.files.get('/h/.claude/token-log/cost/sess-1.json') ?? '{}').turns.length).toBe(1)
+  env.sid = 'sess-2'
+  await $.turn.start({ text: 'go', turnId: 't2' })
+  await $.turn.complete({ turnId: 't2', reason: 'answer', answer: '', durationMs: 1, isAborted: false, usage: { input_tokens: 1, output_tokens: 1 } } as never)
+  await $.session.end({ reason: 'exit' } as never)
+  const rec = JSON.parse(env.files.get('/h/.claude/token-log/cost/sess-2.json') ?? '{}')
+  expect(rec.session_id).toBe('sess-2')
+  expect(rec.turns.length).toBe(1)
+  expect(rec.main.turns).toBe(1)
+})
+
+test('pure: the done bucket, control characters, and dot paths', async () => {
+  const kids = parseSessions(JSON.stringify({ data: [child('D1', 'Done · thing', 'COMPLETED', 30), child('X1', 'Bad\u001b[31m title', 'WORKING', 1)] })) ?? []
+  expect(lookOf(kids[0]!, NOW)).toEqual({ mark: '✓', word: 'done', tone: 'green', rank: 4 })
+  expect(kids[1]!.title).toBe('Bad [31m title')
+  expect(sourceOf(JSON.stringify({ ccr: { session_context: { sources: [{ git_repository: { url: 'https://github.com/x/..' } }] } } }))).toBe(null)
+  const w = waitOf({ what: 'Paste\u001b]0;x\u0007 it', first_action: 'Go' }, 'w1', NOW)
+  expect(typeof w === 'string' ? w : w.what).toBe('Paste ]0;x  it')
 })

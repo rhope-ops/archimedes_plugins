@@ -16,7 +16,7 @@ Claude Code mods. Two of them, each with one job.
 - A row that the coordinator adds: `waits_add({what, first_action, link})` returns an id; `waits_done({id})` removes it. A row expires after 24 hours.
 - Not included: permission prompts. In auto mode a mod cannot tell which ones reach you.
 
-**Fleet**, sorted: needs you first, then failed, working, done. The pane reads the child list every 60 seconds (`list_sessions` on the session server). For each child it finds the PR of the child's branch, and the PR's checks, through `gh api` (an open PR every 2 minutes, at most 6 look-ups in one minute).
+**Fleet**, sorted: needs you first, then failed, working, done. The pane reads the child list every 60 seconds (`list_sessions` on the session server). For each child it finds the PR of the child's branch, and the PR's checks, through `gh api`. A child with an open PR, or with no PR yet, is read again every 2 minutes; a merged or closed PR every 30 minutes. At most 6 children are read in one poll (up to 2 `gh` calls each). When a read fails (a rate limit, a timeout), the row keeps its last good PR and CI. Opening the pane reads the fleet at once.
 
 | Mark | Word | Meaning |
 |---|---|---|

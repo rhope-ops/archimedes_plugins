@@ -35,7 +35,7 @@ export type UsageLimit = { kind: string; percentUsed: number; resetsAt: string |
 
 // One finished main turn for the record: its start and end, and the change of the /cost total.
 export type CostTurn = { startedAt: number; at: number; usd: number | null }
-export type CostTurns = { live: { startedAt: number; startUsd: number | null } | null; done: CostTurn[] }
+export type CostTurns = { sessionId: string; live: { startedAt: number; startUsd: number | null } | null; done: CostTurn[] }
 
 // ---- Waits on me and the fleet ----
 
@@ -57,7 +57,8 @@ export type Pr = { owner: string; repo: string; number: number; url: string; sta
 export type Ci = { state: 'pass' | 'fail' | 'running' | 'none'; failed: number; total: number }
 
 // What the mod knows of a child's GitHub work; `at` is when it was read (ms).
-export type ChildGit = { repo: string; isSkipped: boolean; pr: Pr | null; ci: Ci | null; at: number }
+// `at` is when PR and CI were last read well; `checkedAt` when a read was last tried (a failed read keeps the last good values).
+export type ChildGit = { repo: string; isSkipped: boolean; pr: Pr | null; ci: Ci | null; at: number; checkedAt: number }
 
 export type Fleet = {
   children: Child[]
@@ -65,6 +66,8 @@ export type Fleet = {
   at: number
   // Why the last read failed; '' when it worked.
   error: string
+  // True when the server answered in a shape the mod does not know: shown even before a good read.
+  isShapeError: boolean
   // This session's own link, for its dialogs.
   selfUrl: string
 }

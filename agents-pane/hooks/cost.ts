@@ -20,7 +20,7 @@ const EMPTY: Ledger = {
   limitsAt: null,
 }
 export const ledger = atom({ plugin: 'agents-pane', key: 'ledger' } as const, EMPTY, { shape: 'ledger-4' })
-export const costTurns = atom({ plugin: 'agents-pane', key: 'costTurns' } as const, { live: null, done: [] }, { shape: 'cost-turns-1' })
+export const costTurns = atom({ plugin: 'agents-pane', key: 'costTurns' } as const, { sessionId: '', live: null, done: [] }, { shape: 'cost-turns-2' })
 
 // Read the agents and /usage now and fold them into the ledger. A new session id (/clear) starts it over.
 export async function refreshCost($: EngineInterface): Promise<void> {
@@ -42,8 +42,9 @@ export async function refreshCost($: EngineInterface): Promise<void> {
 
 export async function costTurnStart($: EngineInterface): Promise<void> {
   await refreshCost($).catch(() => {})
-  const startUsd = (await read($, ledger)).sessionUsd
-  await update($, costTurns, c => ({ ...c, live: { startedAt: Date.now(), startUsd } }))
+  const l = await read($, ledger)
+  // A new session id (/clear) starts the turns over, as the ledger does: never carry one session's turns into another's record.
+  await update($, costTurns, c => ({ ...(l.sessionId !== '' && c.sessionId !== l.sessionId ? { sessionId: l.sessionId, done: [] } : c), live: { startedAt: Date.now(), startUsd: l.sessionUsd } }))
 }
 
 export async function costTurnEnd($: EngineInterface, usage: unknown): Promise<void> {
@@ -53,7 +54,7 @@ export async function costTurnEnd($: EngineInterface, usage: unknown): Promise<v
   await update($, costTurns, c => {
     if (c.live === null) return c
     const usd = endUsd === null || c.live.startUsd === null ? null : Math.max(0, endUsd - c.live.startUsd)
-    return { live: null, done: [...c.done, { startedAt: c.live.startedAt, at: Date.now(), usd }].slice(-200) }
+    return { ...c, live: null, done: [...c.done, { startedAt: c.live.startedAt, at: Date.now(), usd }].slice(-200) }
   })
 }
 
@@ -69,7 +70,8 @@ async function writeCost($: EngineInterface, seq: number): Promise<void> {
   const l = await read($, ledger)
   // Never write one session's figures under another session's id.
   if (l.sessionId !== '' && l.sessionId !== id) return
-  const record = costRecord(l, id, Date.now(), (await read($, costTurns)).done)
+  const ct = await read($, costTurns)
+  const record = costRecord(l, id, Date.now(), ct.sessionId === '' || ct.sessionId === id ? ct.done : [])
   if (seq !== writes.seq) return
   await $.fs.write(`${base}/cost/${id}.json`, `${JSON.stringify(record, null, 1)}\n`)
 }

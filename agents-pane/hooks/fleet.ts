@@ -40,7 +40,9 @@ export function jsonOf(text: string): Record<string, unknown> | null {
 }
 
 export const sessionUrl = (id: string) => `https://claude.ai/code/${id}`
-export const isSafeLink = (url: string) => /^https:\/\/[^\s]{1,2040}$/.test(url)
+export const isSafeLink = (url: string) => /^https:\/\/[^\s\u0000-\u001f\u007f]{1,2040}$/.test(url)
+// Text from outside (a tool's input, a session title) with control characters taken out.
+export const clean = (t: string) => t.replace(/[\u0000-\u001f\u007f]/g, ' ')
 
 // list_sessions → the children, or null when the answer is not the expected shape.
 export function parseSessions(text: string): Child[] | null {
@@ -58,10 +60,10 @@ export function parseSessions(text: string): Child[] | null {
       const updated = Date.parse(str(s.updated_at))
       return {
         id: str(s.id),
-        title: str(s.title).slice(0, 200) || 'Untitled session',
+        title: clean(str(s.title)).slice(0, 200) || 'Untitled session',
         bucket: BUCKETS[str(s.status_bucket)] ?? 'working',
         updatedAt: Number.isFinite(updated) ? updated : 0,
-        needsAction: str(summary.needs_action).slice(0, 200),
+        needsAction: clean(str(summary.needs_action)).slice(0, 200),
         isArchived: str(s.session_status) === 'SESSION_STATUS_ARCHIVED',
       }
     })
@@ -75,7 +77,7 @@ export function sourceOf(text: string): { owner: string; repo: string; branch: s
   const sources = obj(s.session_context).sources
   const url = Array.isArray(sources) ? sources.map(x => str(obj(obj(x).git_repository).url)).find(u => u !== '') ?? '' : ''
   const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(url)
-  if (!m) return null
+  if (!m || [m[1], m[2]].some(x => x === undefined || /^\.+$/.test(x))) return null
   const branches = Object.values(obj(obj(s.external_metadata).current_branches)).map(str)
   const branch = branches.find(b => b !== '') ?? ''
   return { owner: m[1] ?? '', repo: m[2] ?? '', branch }
@@ -201,8 +203,8 @@ export const titleOf = (waits: number) => (waits > 0 ? `Waits ${waits}` : 'Fleet
 
 // Clean the tool's input into a wait, or the reason it is refused.
 export function waitOf(input: Record<string, unknown>, id: string, at: number): Wait | string {
-  const what = str(input.what).trim().split('\n')[0]?.slice(0, 120) ?? ''
-  const first = str(input.first_action).trim().split('\n')[0]?.slice(0, 160) ?? ''
+  const what = clean(str(input.what)).trim().split('\n')[0]?.slice(0, 120) ?? ''
+  const first = clean(str(input.first_action)).trim().split('\n')[0]?.slice(0, 160) ?? ''
   const link = str(input.link).trim()
   if (what === '') return 'what is required: the thing that waits on the person, in a few words'
   if (first === '') return 'first_action is required: the first thing the person does'

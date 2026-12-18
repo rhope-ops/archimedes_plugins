@@ -40,22 +40,31 @@ const ADD = 'waits_add'
 const DONE = 'waits_done'
 
 const waits = atom({ plugin: 'agents-pane', key: 'waits' } as const, [], { shape: 'waits-1' })
-const EMPTY_FLEET: Fleet = { children: [], at: 0, error: '', selfUrl: '' }
-const fleet = atom({ plugin: 'agents-pane', key: 'fleet' } as const, EMPTY_FLEET, { shape: 'fleet-1' })
-const git = atom({ plugin: 'agents-pane', key: 'git' } as const, {}, { shape: 'git-1' })
+const EMPTY_FLEET: Fleet = { children: [], at: 0, error: '', isShapeError: false, selfUrl: '' }
+const fleet = atom({ plugin: 'agents-pane', key: 'fleet' } as const, EMPTY_FLEET, { shape: 'fleet-2' })
+const git = atom({ plugin: 'agents-pane', key: 'git' } as const, {}, { shape: 'git-2' })
 const now = atom({ plugin: 'agents-pane', key: 'now' } as const, 0)
 
 function textOf(res: { content?: readonly unknown[] }): string {
   return (res.content ?? []).map(c => (c !== null && typeof c === 'object' && typeof (c as { text?: unknown }).text === 'string' ? (c as { text: string }).text : '')).join('')
 }
 
+// A call that does not answer in this long counts as failed, so a hung call never stops the poll.
+const CALL_MS = 20_000
+
 async function ask($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<string> {
-  const res = await $.mcp.call(SERVER, tool, args)
+  const res = await Promise.race([
+    $.mcp.call(SERVER, tool, args),
+    $.clock.sleep(CALL_MS).then(() => {
+      throw new Error(`${tool} did not answer in ${CALL_MS / 1000} s`)
+    }),
+  ])
   const text = textOf(res)
   if (res.isError) throw new Error(text.slice(0, 160) || `${tool} failed`)
   return text
 }
 
+// GitHub's answer, or null when the call failed (rate limit, timeout, no gh): the caller keeps its last good value.
 async function gh($: EngineInterface, path: string): Promise<string | null> {
   try {
     const r = await $.process.run(['gh', 'api', path], { timeoutMs: 20_000 })
@@ -65,9 +74,9 @@ async function gh($: EngineInterface, path: string): Promise<string | null> {
   }
 }
 
-// One child's PR and CI. The skip list is checked before any GitHub call.
-async function gitOf($: EngineInterface, c: Child, t: number): Promise<ChildGit> {
-  const none: ChildGit = { repo: '', isSkipped: false, pr: null, ci: null, at: t }
+// One child's PR and CI, or null when a read failed. The skip list is checked before any GitHub call.
+async function gitOf($: EngineInterface, c: Child, t: number): Promise<ChildGit | null> {
+  const none: ChildGit = { repo: '', isSkipped: false, pr: null, ci: null, at: t, checkedAt: t }
   const src = sourceOf(await ask($, 'get_session', { session_id: c.id }))
   if (src === null) return none
   if (isSkipped(src.repo)) return { ...none, repo: src.repo, isSkipped: true }
@@ -75,7 +84,8 @@ async function gitOf($: EngineInterface, c: Child, t: number): Promise<ChildGit>
   let pr = null
   if (isSafeBranch(src.branch)) {
     const out = await gh($, `${base}/pulls?head=${encodeURIComponent(`${src.owner}:${src.branch}`)}&state=all&per_page=1`)
-    pr = out === null ? null : prOf(out, src.owner, src.repo)
+    if (out === null) return null
+    pr = prOf(out, src.owner, src.repo)
   }
   // No PR found by branch: the "#212" at the end of the title, unverified, with no CI.
   const n = pr === null ? titlePr(c.title) : null
@@ -83,9 +93,10 @@ async function gitOf($: EngineInterface, c: Child, t: number): Promise<ChildGit>
   let ci = null
   if (pr !== null && pr.state === 'open' && /^[0-9a-f]{40}$/.test(pr.sha)) {
     const out = await gh($, `${base}/commits/${pr.sha}/check-runs?per_page=100`)
-    ci = out === null ? null : ciOf(out)
+    if (out === null) return null
+    ci = ciOf(out)
   }
-  return { repo: src.repo, isSkipped: false, pr, ci, at: t }
+  return { repo: src.repo, isSkipped: false, pr, ci, at: t, checkedAt: t }
 }
 
 // This copy of the module's poll: one at a time.
@@ -99,27 +110,40 @@ async function pollFleet($: EngineInterface): Promise<void> {
     await update($, now, () => t)
     let children: Child[] | null = null
     let error = ''
+    let isShapeError = false
     try {
       children = parseSessions(await ask($, 'list_sessions', { children: true, limit: 50 }))
-      if (children === null) error = 'the session list came back in an unknown shape'
+      if (children === null) {
+        error = 'the session list came back in an unknown shape'
+        isShapeError = true
+      }
     } catch (err) {
       error = String((err as Error)?.message ?? err).slice(0, 160)
     }
     const kids = children
-    await update($, fleet, f => (kids === null ? { ...f, error } : { ...f, children: kids, at: t, error: '' }))
+    await update($, fleet, f => (kids === null ? { ...f, error, isShapeError } : { ...f, children: kids, at: t, error: '', isShapeError: false }))
+    // The token-log record: read the agents here too, so a subagent that ends mid-turn keeps its row.
+    await refreshCost($).catch(() => {})
     if (kids !== null) {
       const known = await read($, git)
       const due = board(kids, t).filter(c => {
         const g = known[c.id]
         if (g === undefined) return true
-        const isOpen = g.pr !== null && g.pr.state === 'open'
-        return t - g.at > (isOpen ? GIT_MS : GIT_DONE_MS)
+        // A merged or closed PR, or a skipped repo, changes seldom; an open PR or none yet is read often.
+        const isSettled = g.isSkipped || (g.pr !== null && g.pr.state !== 'open')
+        return t - g.checkedAt > (isSettled ? GIT_DONE_MS : GIT_MS)
       })
       for (const c of due.slice(0, GIT_PER_POLL)) {
+        let g: ChildGit | null = null
         try {
-          const g = await gitOf($, c, t)
-          await update($, git, m => ({ ...m, [c.id]: g }))
+          g = await gitOf($, c, t)
         } catch {}
+        const got = g
+        // A failed read keeps the last good PR and CI, with their age, and is tried again at the next due time.
+        await update($, git, m => {
+          const old = m[c.id]
+          return { ...m, [c.id]: got ?? (old ? { ...old, checkedAt: t } : { repo: '', isSkipped: false, pr: null, ci: null, at: 0, checkedAt: t }) }
+        })
       }
     }
     await retitle($)
@@ -208,6 +232,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'agents-pane' }, async $ => {
     const reason = await openPane($)
+    // Opening the pane reads the fleet now, so it never shows data a minute old.
+    await pollFleet($).catch(() => {})
     return { text: reason === '' ? 'Pane opened.' : `The pane waits to be shown: ${reason}` }
   })
 
@@ -257,6 +283,8 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    // A subagent's end: read the agents now, while it is still in the list.
+    if (e.agentId !== undefined) await refreshCost($).catch(() => {})
     if (e.agentId === undefined) {
       try {
         await costTurnEnd($, e.usage)
@@ -295,7 +323,15 @@ export const register: Register = on => {
             {first?.what ?? ''}
           </Text>
         </Box>
-        <Button key="open" label="Open" onPress={() => void openPane($)} />
+        <Button
+          key="open"
+          label="Open"
+          onPress={async () => {
+            const reason = await openPane($)
+            if (reason !== '') $.ui.log(`agents-pane waits to be shown: ${reason}`)
+            void pollFleet($).catch(() => {})
+          }}
+        />
       </Box>
     )
   })
@@ -376,7 +412,9 @@ export const register: Register = on => {
       )
     })
 
-    const hasFleet = f.children.length > 0 || (f.error !== '' && f.at > 0)
+    // Shown with children, after a good read that a failure followed, or when the answer's shape is unknown
+    // (the server changed): never a blank. A session with no session server (a local one) shows no Fleet.
+    const hasFleet = f.children.length > 0 || (f.error !== '' && (f.at > 0 || f.isShapeError))
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box key="waits" flexDirection="column" rowGap={1}>
