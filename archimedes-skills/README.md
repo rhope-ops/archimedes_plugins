@@ -9,6 +9,7 @@ This folder is not in `.claude-plugin/marketplace.json`, on purpose. claude.ai s
 | Skill | Use |
 |---|---|
 | audit | A slow run against its baseline; the full audit |
+| round-standard | Writing, changing or reviewing a test round (go.md, intake) for any app |
 | cleanroom | A clean-room check or rebuild of a module (asked only) |
 | data-change | Before a write to live data or a large query |
 | deeper-version | A deeper version of a task prompt (asked only) |
