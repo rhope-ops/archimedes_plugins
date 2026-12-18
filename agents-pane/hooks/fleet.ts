@@ -46,7 +46,9 @@ export const isSafeLink = (url: string) => /^https:\/\/[^\s]{1,2040}$/.test(url)
 export function parseSessions(text: string): Child[] | null {
   const root = jsonOf(text)
   if (root === null) return null
-  const data = obj(root.ccr).data ?? root.data
+  const page = root.ccr !== undefined ? obj(root.ccr) : root
+  // An empty page has no data key at all: {"ccr":{"first_id":…,"last_id":…}}.
+  const data = page.data ?? ('first_id' in page || 'last_id' in page || 'has_more' in page ? [] : undefined)
   if (!Array.isArray(data)) return null
   return data
     .map(obj)

@@ -273,6 +273,9 @@ test('pure: buckets, quiet, sort, counts, PR and CI parsing, waits', async () =>
   const old = parseSessions(JSON.stringify({ data: [child('Z9', 'Old', 'COMPLETED', 13 * 60)] })) ?? []
   expect(board(old, NOW)).toEqual([])
   expect(parseSessions('not json')).toBe(null)
+  // The empty page as the session server sends it (seen live 2026-12-18): no data key.
+  expect(parseSessions('{"ccr":{"first_id":"session_X1","last_id":"session_X2"}}')).toEqual([])
+  expect(parseSessions('{"ccr":{"other":1}}')).toBe(null)
   expect(shortTitle('Infra · log rotation · 2026-12-18 · #41')).toBe('Infra · log rotation')
   expect(sourceOf(JSON.stringify({ ccr: { session_context: { sources: [{ git_repository: { url: 'https://github.com/o/r.git' } }] }, external_metadata: { current_branches: { '': 'claude/x' } } } }))).toEqual({ owner: 'o', repo: 'r', branch: 'claude/x' })
   expect(prOf(JSON.stringify([{ number: 7, state: 'closed', merged_at: '2026-01-01T00:00:00Z', head: { sha: SHA } }]), 'o', 'r')?.state).toBe('merged')
