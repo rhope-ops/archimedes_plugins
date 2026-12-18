@@ -53,12 +53,13 @@ function textOf(res: { content?: readonly unknown[] }): string {
 const CALL_MS = 20_000
 
 async function ask($: EngineInterface, tool: string, args: Record<string, unknown>): Promise<string> {
+  const stop = new AbortController()
   const res = await Promise.race([
     $.mcp.call(SERVER, tool, args),
-    $.clock.sleep(CALL_MS).then(() => {
+    $.clock.sleep(CALL_MS, { signal: stop.signal }).then(() => {
       throw new Error(`${tool} did not answer in ${CALL_MS / 1000} s`)
     }),
-  ])
+  ]).finally(() => stop.abort())
   const text = textOf(res)
   if (res.isError) throw new Error(text.slice(0, 160) || `${tool} failed`)
   return text
@@ -232,8 +233,9 @@ export const register: Register = on => {
 
   on('command.run', { command: 'agents-pane' }, async $ => {
     const reason = await openPane($)
-    // Opening the pane reads the fleet now, so it never shows data a minute old.
-    await pollFleet($).catch(() => {})
+    // Opening the pane reads the fleet now; the reply waits for it at most 5 s.
+    const stop = new AbortController()
+    await Promise.race([pollFleet($).catch(() => {}), $.clock.sleep(5_000, { signal: stop.signal }).catch(() => {})]).finally(() => stop.abort())
     return { text: reason === '' ? 'Pane opened.' : `The pane waits to be shown: ${reason}` }
   })
 
@@ -388,6 +390,8 @@ export const register: Register = on => {
       const look = lookOf(c, t)
       const g = known[c.id]
       const ci = ciLook(g?.pr ?? null, g?.ci ?? null, g?.isSkipped ?? false)
+      // Kept from an older read after a failed one: say how old.
+      const stale = g !== undefined && g.at > 0 && g.checkedAt > g.at ? ` · ${ago(t - g.at)} old` : ''
       return (
         <Box key={`c-${c.id}`} flexDirection="row" flexWrap="nowrap" columnGap={1}>
           <Text key={`c-${c.id}-m`} color={TONE_COLOR[look.tone]}>
@@ -402,7 +406,7 @@ export const register: Register = on => {
           </Text>
           {ci !== null && (
             <Text key={`c-${c.id}-ci`} color={TONE_COLOR[ci.tone]}>
-              {ci.text}
+              {`${ci.text}${stale}`}
             </Text>
           )}
           <Text key={`c-${c.id}-age`} dimColor tabular>

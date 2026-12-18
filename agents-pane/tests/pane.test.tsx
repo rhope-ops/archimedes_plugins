@@ -311,7 +311,7 @@ test('a failed GitHub read keeps the last good PR and CI', async ($, on) => {
   await poll($)
   const t = (await texts($)).join(' ')
   expect(t).toContain('#212')
-  expect(t).toContain('✓ CI')
+  expect(t).toContain('✓ CI · 5m old')
 })
 
 test('an unknown answer shape shows the line even before any good read; a missing server shows no Fleet', async ($, on) => {
