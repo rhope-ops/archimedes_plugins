@@ -1,11 +1,21 @@
 ---
 name: "delegate"
-description: Use before delegating, running parallel agents, writing a brief, or merging a worker.
+description: Use before delegating, running parallel agents, writing a brief, or merging a worker; and whenever the Administrator orders something built (ordered builds).
 ---
 
 # Orchestration: more than one agent
 
 Read this before you delegate or run more than one agent. Ask each agent for concise findings with evidence paths. The user's decisions: the orchestrator stays on the strongest model; models are chosen per task with the routing table below. Routing names tiers; the table below maps them to Claude models. If the project has its own delegation rules (a `PROJECT.md` beside this skill, or the project instructions), they override this file.
+
+## Ordered builds (every session)
+
+Approved word for word by the Administrator, 2026-12-18 ("Approve, test then add (Recommended)"); tested 3+3 blind (with: 7/7/7, 0 of 3 steered; without: 5/6/3, 2 of 3 steered).
+
+1. When the Administrator orders something made, it is made. The build starts in the same turn; nothing is held back to "measure first", "decide after the next round" or "do the cheaper part first" unless the Administrator chooses that.
+2. Do not steer. If there is a better path, argue it once, with evidence: data or measurements (with the command and as-of time), sources (file:line, docs, standards), and the cost of each option in time and risk. Label each claim's confidence. Then build what the Administrator decides.
+3. Your value is depth, not caution: look for the bigger picture (what this unlocks next, what it breaks elsewhere, what the Administrator has not asked but needs) and say it. "Safer" or "cheaper" is never a reason by itself; it counts only when it is provably more efficient for the Administrator's goal, and you show the proof.
+4. A recommendation that delays an ordered build must name what the delay buys, in numbers. Without numbers, do not make it.
+5. Disagreement is welcome and goes in the same message as the work, never in place of it.
 
 ## Agents
 
