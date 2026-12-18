@@ -1,4 +1,4 @@
-// Token and cost helpers for the pane. Costs come from Claude Code itself (the `/cost` estimate on each
+// The /cost record for the token-log Stop hook. Costs come from Claude Code itself (the `/cost` estimate on each
 // agent), the most complete estimate in a session: it prices 5-minute and 1-hour cache writes, fast mode,
 // long prompts and search fees. Source of truth for prices: platform.claude.com/docs/en/about-claude/pricing.
 
@@ -12,35 +12,6 @@ export type Usage = {
   cache_read_input_tokens: number
   cache_creation_input_tokens: number
 }
-
-export function usageTokens(u: Usage): number {
-  return u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-}
-
-// All the tokens an agent's requests used: input, output, cache reads and cache writes.
-export function agentTokens(usage: readonly Usage[]): number {
-  return usage.reduce((n, u) => n + usageTokens(u), 0)
-}
-
-export function tokensText(n: number): string {
-  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 99_950) return `${Math.round(n / 1000)}k`
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
-  return String(n)
-}
-
-export function usdText(usd: number | undefined): string {
-  if (usd === undefined) return '$–'
-  return usd < 0.01 ? '<$0.01' : `$${usd.toFixed(2)}`
-}
-
-export function since(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s}s`
-  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
-  return `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, '0')}`
-}
-
 
 // What the pane keeps of one live agent. endTime is set by `sync`.
 export function snapOf(a: AgentInfo): AgentSnap {
@@ -121,37 +92,6 @@ export function addUsage(t: TokenSplit, u: Partial<Usage> | undefined): TokenSpl
     cacheRead: t.cacheRead + n(u?.cache_read_input_tokens),
     cacheWrite: t.cacheWrite + n(u?.cache_creation_input_tokens),
   }
-}
-
-export const splitTotal = (t: TokenSplit) => t.input + t.output + t.cacheRead + t.cacheWrite
-
-// Cells of each part of a `width`-cell bar split by `shares` (any scale): every part with a share
-// gets at least 1 cell when it fits, and the cells add up to exactly `width`.
-export function splitCells(width: number, shares: readonly number[]): number[] {
-  const w = Math.max(0, Math.floor(width))
-  const total = shares.reduce((n, x) => n + Math.max(0, x), 0)
-  if (w === 0 || total <= 0) return shares.map(() => 0)
-  const raw = shares.map(x => (Math.max(0, x) / total) * w)
-  const cells = raw.map(x => Math.floor(x))
-  // Largest remainders take the cells left over.
-  const order = raw.map((x, i) => [x - Math.floor(x), i] as const).sort((a, b) => b[0] - a[0])
-  let left = w - cells.reduce((n, x) => n + x, 0)
-  for (const [, i] of order) {
-    if (left <= 0) break
-    cells[i] = (cells[i] ?? 0) + 1
-    left--
-  }
-  // A part with a share but no cell borrows one from the largest part.
-  for (let i = 0; i < cells.length; i++) {
-    if ((shares[i] ?? 0) > 0 && cells[i] === 0) {
-      const big = cells.indexOf(Math.max(...cells))
-      if ((cells[big] ?? 0) > 1) {
-        cells[big] = (cells[big] ?? 0) - 1
-        cells[i] = 1
-      }
-    }
-  }
-  return cells
 }
 
 // The /cost record the token-log Stop hook pushes next to its rows (kit scripts/token_log.py reads it).

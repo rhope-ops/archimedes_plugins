@@ -7,23 +7,13 @@
     {
       "name": "task-progress",
       "source": "./task-progress",
-      "description": "One-row band above the prompt: clock, goal with the step of the task list, estimated % done and time left with its basis; the guess is corrected by earlier turns"
+      "description": "One row above the prompt: the clock, step n/m and the task now, and an estimated time left from the task list"
     },
     {
       "name": "agents-pane",
       "source": "./agents-pane",
-      "description": "Side pane of agents and files: a lane per agent colored by role, with tokens, cost, files and diffs; this-turn numbers next to your median and p90, a files card, a turn history, review verdicts and skills"
-    },
-    {
-      "name": "advisor-watch",
-      "source": "./advisor-watch",
-      "description": "Counts advisor calls; /advisor-stats shows the session and all-time counts"
-    },
-    {
-      "name": "cache-tax",
-      "source": "./cache-tax",
-      "description": "Band that warns before the prompt cache goes cold and says how much the next message re-reads"
+      "description": "What waits on you now, with the link and the first action, and a board of your child sessions with their PR and CI state"
     }
   ],
-  "description": "Claude Code mods that show what Claude does now: progress, agents, files, advisor calls, cache"
+  "description": "Claude Code mods: what waits on you, your fleet of sessions, and the progress of this turn"
 }
