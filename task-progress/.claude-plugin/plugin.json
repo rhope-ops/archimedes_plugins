@@ -1,6 +1,6 @@
 {
   "name": "task-progress",
-  "version": "1.3.0",
-  "description": "One-row band above the prompt: clock, goal with the step of the task list, estimated % done and time left with its basis; the advisor chip after an advisor call; the guess is corrected by earlier turns",
+  "version": "2.0.0",
+  "description": "One row above the prompt: the clock, step n/m and the task now, and an estimated time left from the task list",
   "types": "./types/index.d.ts"
 }

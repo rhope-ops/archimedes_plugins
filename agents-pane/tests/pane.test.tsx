@@ -1,529 +1,292 @@
 import { expect, test } from 'claude-code/testing'
-import { diff, lineOf, markOf } from '../hooks/diff'
-import { change, commit, roleOf, touch, typeLabel, utf8Bytes } from '../hooks/files'
-import { costRecord, isSafeId, splitCells, sync, tokensText } from '../hooks/pricing'
+
+import { allWaits, board, ciOf, counts, lookOf, parseSessions, prOf, shortTitle, sourceOf, waitOf } from '../hooks/fleet'
+
+// All data here is invented.
+const NOW = Date.parse('2026-12-18T18:00:00Z')
+const min = (n: number) => new Date(NOW - n * 60_000).toISOString()
+const SHA = 'a'.repeat(40)
 
 const PANE = {
   plugin: 'agents-pane',
   component: 'Pane',
   requestId: 'agents-pane',
-  props: { title: 'Subagents', isFocused: false, bodyColumns: 50, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
+  props: { title: 'Fleet', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+const BAND = {
+  plugin: 'agents-pane',
+  component: 'AbovePrompt',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 3, bodyColumns: 100, scroll: { offset: 0, bodyRows: 3 }, view: {} },
 } as const
 
-const DONE = { reason: 'answer', answer: '', durationMs: 1000, isAborted: false } as const
-
-const usage = (model: string, input: number, output: number) => ({
-  model,
-  input_tokens: input,
-  output_tokens: output,
-  cache_read_input_tokens: 1000,
-  cache_creation_input_tokens: 500,
+const child = (id: string, title: string, bucket: string, ago: number, extra: Record<string, unknown> = {}) => ({
+  id: `session_${id}`,
+  title,
+  session_status: 'SESSION_STATUS_RUNNING',
+  status_bucket: `SESSION_STATUS_BUCKET_${bucket}`,
+  updated_at: min(ago),
+  ...extra,
 })
 
-// A sample agent with only the fields the pane reads; `usd` undefined means no cost yet.
-const agent = (id: string, status: string, usd: number | undefined, startTime: number, type = 'worker') => ({
-  id,
-  description: `Task ${id}`,
-  type,
-  status,
-  kind: 'local_agent',
-  taskStatus: status === 'running' ? 'running' : 'completed',
-  label: status === 'running' ? `Editing ${id}.py` : `Task ${id}`,
-  startTime,
-  cwd: '/',
-  model: 'claude-sonnet-5-5',
-  tokenCount: 0,
-  tokenSamples: [],
-  usage: [usage('claude-sonnet-5-5', 2000, 3000)],
-  ...(usd === undefined ? {} : { cost: { usd } }),
-})
+const FLEET = [
+  child('A1', 'Billing · ledger fix · 2026-12-18', 'WORKING', 2),
+  child('B2', 'Docs · glossary sweep · 2026-12-18', 'BLOCKED', 9, { post_turn_summary: { needs_action: 'Pick the glossary format' } }),
+  child('C3', 'Web · cache headers · 2026-12-18', 'WORKING', 24),
+  child('D4', 'Infra · log rotation · 2026-12-18 · #41', 'REVIEW_READY', 60),
+  child('E5', 'Search · index rebuild · 2026-12-18', 'FAILED', 180),
+  child('F6', 'Nomos · relock · 2026-12-18', 'WORKING', 5),
+]
+const SOURCES: Record<string, { repo: string; branch: string }> = {
+  session_A1: { repo: 'billing', branch: 'claude/ledger-fix' },
+  session_B2: { repo: 'docs', branch: 'main' },
+  session_C3: { repo: 'web', branch: 'claude/cache' },
+  session_D4: { repo: 'infra', branch: 'claude/logs' },
+  session_E5: { repo: 'search', branch: 'claude/index' },
+  session_F6: { repo: 'nomos', branch: 'claude/relock' },
+}
+const PULLS: Record<string, unknown[]> = {
+  billing: [{ number: 212, state: 'open', merged_at: null, head: { sha: SHA } }],
+  web: [{ number: 88, state: 'open', merged_at: null, head: { sha: SHA } }],
+  infra: [{ number: 41, state: 'closed', merged_at: '2026-12-18T17:00:00Z', head: { sha: SHA } }],
+  search: [],
+}
+const CHECKS: Record<string, unknown> = {
+  billing: { check_runs: [{ status: 'completed', conclusion: 'success' }] },
+  web: { check_runs: [...Array(7)].map(() => ({ status: 'completed', conclusion: 'success' })).concat([{ status: 'completed', conclusion: 'failure' }, { status: 'completed', conclusion: 'failure' }]) },
+}
 
-// The session's /cost total the engine reports; a test sets it.
-let sessionUsd = 0
-let sessionIdNow = 'sess-1'
-// The /usage windows the engine reports; a test sets them.
-let rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] = []
+type Env = { placeReason?: string; list: unknown[] | 'error'; ghCalls: string[]; opens: { title?: string }[]; open: boolean; tools: Map<string, unknown>; files: Map<string, string> }
 
-async function setup($: any, on: any, list: () => unknown[]) {
+async function engine($: any, on: any, list: unknown[] | 'error' = FLEET): Promise<Env> {
+  const env: Env = { list, ghCalls: [], opens: [], open: false, tools: new Map(), files: new Map() }
   on('command.register', (_: unknown, e: { name: string }) => ({ value: { command: e.name } }))
+  on('tool.register', (_: unknown, e: { name: string }) => (env.tools.set(e.name, e), { value: { tool: `mcp__agents-pane__${e.name}` } as never }))
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('clock.every', () => ({ value: undefined }))
-  // The harness runs a timer's callback as soon as this answers.
   on('clock.after', () => ({ value: undefined }))
+  on('session.end', (_: unknown, e: { sessionId?: string }) => ({ sessionId: e.sessionId ?? 'sess-1' }))
+  on('clock.now', () => ({ value: NOW }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('agent.list', () => ({ value: [] as never }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits: [], cost: { usd: 1.5 } } as never }))
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
+  on('fs.write', (_: unknown, e: { path: string; data?: string; text?: string }) => (env.files.set(e.path, String(e.data ?? e.text ?? '')), { value: undefined }))
+  on('turn.start', (_: unknown, e: { turnId: string }) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  // The engine always has a session id; a test sets `sessionIdNow`.
-  on('session.id', () => ({ value: sessionIdNow }))
-  on('agent.list', () => ({ value: list() as never }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: {}, rateLimits, cost: { usd: sessionUsd } } as never }))
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-}
-
-// A subagent's turn end makes the pane read the live list into its ledger.
-const poke = ($: any) => $.turn.complete({ turnId: 'x', agentId: 'a1', ...DONE })
-
-async function paneTexts($: any, surface: 'desktop' | 'terminal'): Promise<string[]> {
-  const ui = await $.ui.mount({ ...PANE, surface })
-  const texts = (await ui.findAll({ type: 'Text' })).map((t: { text?: string }) => t.text ?? '')
-  await ui.unmount()
-  return texts
-}
-
-test('totals, token split, per-type rows and a card for each agent; live first', async ($, on) => {
-  const now = Date.now()
-  await setup($, on, () => [agent('a1', 'completed', 0.004, now - 95_000, 'Explore'), agent('a2', 'running', 1.234, now - 95_000)])
-  await poke($)
-  // The token detail is behind a toggle on the desktop (the terminal always shows it).
-  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await first.press({ key: 'tokbtn' })
-  await first.unmount()
-  for (const surface of ['desktop', 'terminal'] as const) {
-    const texts = await paneTexts($, surface)
-    const all = texts.join('\n')
-    expect(all).toContain('Subagents · 2')
-    expect(all).toContain('1 running · 1 done')
-    // The total is the sum of the /cost estimates: 1.234 + 0.004.
-    expect(texts).toContain('$1.24')
-    expect(all).toContain('$1.23')
-    expect(all).toContain('<$0.01')
-    // 2,000 + 3,000 + 1,000 + 500 tokens per agent; 13k in all.
-    // Tokens: the total, then each part with its label.
-    expect(all).toContain('6.5k tok · in 2.0k · out 3.0k · cache read 1.0k · write 500')
-    expect(texts).toContain('13.0k')
-    expect(texts).toContain('4.0k · 6.0k')
-    expect(texts).toContain('2.0k · 1.0k')
-    // One row per type, with its count.
-    // The role chips name each role with its count (the per-type rows are gone).
-    if (surface === 'desktop') {
-      expect(texts).toContain('explore 1')
-      expect(texts).toContain('worker 1')
+  on('tool.call', (_: unknown, e: { tool: string }) =>
+    ({ result: {} }),
+  )
+  on('ui.panes', () => ({ value: env.open ? [{ id: 'agents-pane', title: 'x', isShown: true, isFocused: false, isPlaced: true }] : [] }))
+  on('ui.open', (_: unknown, e: { title?: string }) => (env.opens.push(e), (env.open = true), { value: env.placeReason ? { isPlaced: false, reason: env.placeReason } : { isPlaced: true } }))
+  on('mcp.call', (_: unknown, e: { server: string; tool: string; args: Record<string, unknown> }) => {
+    if (e.server !== 'claude-code-remote') throw new Error('unknown server')
+    if (e.tool === 'list_sessions') {
+      if (env.list === 'error') return { value: { content: [{ type: 'text', text: 'server not connected' }], isError: true } }
+      return { value: { content: [{ type: 'text', text: JSON.stringify({ ccr: { data: env.list } }) }] } }
     }
-    expect(all).toContain('Editing a2.py')
-    expect(all).toContain('(/cost estimate)')
-    expect(all.indexOf('Task a2')).toBeLessThan(all.indexOf('Task a1'))
-  }
-})
-
-test('every agent gets a card; nothing is cut at the view height', async ($, on) => {
-  const now = Date.now()
-  await setup($, on, () => Array.from({ length: 8 }, (_, i) => agent(`a${i}`, 'running', 0.5, now - i * 1000)))
-  await poke($)
-  for (const surface of ['desktop', 'terminal'] as const) {
-    const texts = await paneTexts($, surface)
-    expect(texts.join('\n')).toContain('8 running · 0 done')
-    for (let i = 0; i < 8; i++) expect(texts).toContain(`Task a${i}`)
-    expect(texts).toContain('$4.00')
-  }
-})
-
-test('an agent Claude Code drops from its list stays in the totals', async ($, on) => {
-  const now = Date.now()
-  let list = [agent('a1', 'completed', 0.75, now - 60_000), agent('a2', 'running', 0.25, now - 10_000)]
-  await setup($, on, () => list)
-  await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('$1.00')
-  // The engine drops a1 a while after it ends.
-  list = [agent('a2', 'completed', 0.5, now - 10_000)]
-  await poke($)
-  const texts = await paneTexts($, 'desktop')
-  expect(texts).toContain('$1.25')
-  expect(texts).toContain('Task a1')
-  expect(texts.join('\n')).toContain('2 done')
-})
-
-test("no '+' after the total before any agent has a cost; a '+' when some have none yet", async ($, on) => {
-  const now = Date.now()
-  let list = [agent('a1', 'running', undefined, now), agent('a2', 'running', undefined, now - 1000)]
-  await setup($, on, () => list)
-  const total = async (surface: 'desktop' | 'terminal') => {
-    await poke($)
-    const texts = await paneTexts($, surface)
-    // The subagent cost is the text right after the "Subagents · N" label.
-    return texts[texts.findIndex(t => /^Subagents · /.test(t)) + 1]
-  }
-  for (const surface of ['desktop', 'terminal'] as const) {
-    list = [agent('a1', 'running', undefined, now), agent('a2', 'running', undefined, now - 1000)]
-    expect(await total(surface)).toBe('$–')
-  }
-  list = [agent('a1', 'running', 1.234, now), agent('a2', 'running', undefined, now - 1000)]
-  expect(await total('desktop')).toBe('$1.23+')
-  list = [agent('a1', 'running', 1.234, now), agent('a2', 'running', 0.5, now - 1000)]
-  expect(await total('desktop')).toBe('$1.73')
-})
-
-test('ledger: an end time once, counts never go down, types keep their first-seen order', async () => {
-  const empty = { sessionId: 's', types: [], order: [], agents: {}, main: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, mainTurns: 0, sessionUsd: null, limits: [], limitsAt: null }
-  const snap = (id: string, type: string, status: string, out: number) => ({
-    id,
-    description: id,
-    type,
-    model: null,
-    status,
-    label: id,
-    startTime: 1,
-    endTime: null,
-    tokens: { input: 0, output: out, cacheRead: 0, cacheWrite: 0 },
-    usd: null,
+    if (e.tool === 'get_session') {
+      const id = String(e.args.session_id ?? 'session_SELF')
+      const s = SOURCES[id]
+      const body = s
+        ? { id, session_context: { sources: [{ git_repository: { url: `https://github.com/example-org/${s.repo}` } }] }, external_metadata: { current_branches: { '': s.branch } } }
+        : { id }
+      return { value: { content: [{ type: 'text', text: JSON.stringify({ ccr: body }) }] } }
+    }
+    throw new Error('unknown tool')
   })
-  const a = sync(empty, [snap('x', 'Explore', 'running', 10), snap('y', 'Plan', 'running', 5)], 100)
-  expect(a.types).toEqual(['Explore', 'Plan'])
-  expect(sync(a, [snap('x', 'Explore', 'running', 10), snap('y', 'Plan', 'running', 5)], 200)).toBe(a)
-  const b = sync(a, [snap('x', 'Explore', 'completed', 4)], 300)
-  expect(b.agents.x?.endTime).toBe(300)
-  expect(b.agents.x?.tokens.output).toBe(10)
-  expect(sync(b, [snap('x', 'Explore', 'completed', 10)], 400).agents.x?.endTime).toBe(300)
-})
-
-test('helpers: token rounding', async () => {
-  expect(tokensText(999_950)).toBe('1.0M')
-  expect(tokensText(99_960)).toBe('100k')
-  expect(tokensText(1_500)).toBe('1.5k')
-})
-
-test('a running agent that leaves the list ends; the terminal share bar is exactly the width', async ($, on) => {
-  const now = Date.now()
-  let list = [agent('a1', 'running', 0.5, now - 5000, 'Explore'), agent('a2', 'running', 1.5, now - 5000)]
-  await setup($, on, () => list)
-  await poke($)
-  list = []
-  await poke($)
-  const texts = await paneTexts($, 'terminal')
-  expect(texts.join('\n')).toContain('2 done')
-  expect(texts.join('\n')).not.toContain('running')
-  // bodyColumns 50, padding 1 each side: 48 cells, split 1 : 3 by cost.
-  const bar = texts.filter(t => /^█+$/.test(t))
-  expect(bar.map(t => t.length)).toEqual([36, 12])
-})
-
-test('splitCells: exact width, at least one cell per part with a share', async () => {
-  expect(splitCells(10, [1, 1, 1])).toEqual([4, 3, 3])
-  expect(splitCells(10, [100, 0.01])).toEqual([9, 1])
-  expect(splitCells(5, [0, 0])).toEqual([0, 0])
-})
-
-test('the session block: main conversation beside the subagents, and the session total', async ($, on) => {
-  const now = Date.now()
-  sessionUsd = 3.0
-  await setup($, on, () => [agent('a1', 'completed', 0.75, now - 60_000)])
-  // Two main-loop turns: their usage adds up.
-  for (const id of ['m1', 'm2']) {
-    await $.turn.complete({
-      turnId: id,
-      ...DONE,
-      usage: { model: 'claude-opus-5-5', input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 2000 },
-    } as never)
-  }
-  const first = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await first.press({ key: 'tokbtn' })
-  await first.unmount()
-  for (const surface of ['desktop', 'terminal'] as const) {
-    const texts = await paneTexts($, surface)
-    expect(texts).toContain('SESSION')
-    expect(texts).toContain('Main conversation')
-    expect(texts.join('\n')).toContain('47.0k tok')
-    // $3.00 for the session, less $0.75 for the subagent.
-    expect(texts).toContain('$2.25')
-    expect(texts).toContain('Subagents · 1')
-    expect(texts).toContain('Total')
-    expect(texts).toContain('$3.00')
-    // The token detail (open on the terminal, behind a toggle on the desktop) holds the session's tokens.
-    expect(texts).toContain('53.5k')
-  }
-  sessionUsd = 0
-})
-
-test('each turn end writes the /cost record where the token-log hook reads it', async ($, on) => {
-  const now = Date.now()
-  const files = new Map<string, string>()
-  const env: Record<string, string | undefined> = { HOME: '/home/t', TOKEN_LOG: undefined, TOKEN_LOG_HOME: undefined }
-  sessionUsd = 2.0
-  rateLimits = [
-    { kind: 'five_hour', percentUsed: 12.5, resetsAt: '2026-11-24T22:00:00Z' },
-    { kind: 'seven_day', percentUsed: 41 },
-  ]
-  on('env.get', (_: unknown, e: { name: string }) => ({ value: env[e.name] }))
-  on('fs.write', (_: unknown, e: { path: string; text: string }) => (files.set(e.path, e.text), { value: undefined }))
-  await setup($, on, () => [agent('a1', 'completed', 0.5, now - 60_000, 'Explore')])
-  await $.turn.complete({
-    turnId: 'm1',
-    ...DONE,
-    usage: { model: 'claude-opus-5-5', input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
-  } as never)
-  // The write runs from a timer, after the turn end: wait for it (each $ call is one round trip).
-  // Wait until the file is there (or, when none is due, a fixed number of round trips).
-  const settle = async (isDue = true) => {
-    for (let i = 0; i < 20 && (!isDue || files.size === 0); i++) await paneTexts($, 'desktop')
-  }
-  await settle()
-  const text = files.get('/home/t/.claude/token-log/cost/sess-1.json')
-  expect(text).toBeDefined()
-  const r = JSON.parse(text ?? '{}')
-  expect(r.version).toBe(1)
-  expect(r.session_usd).toBe(2)
-  expect(r.main_usd).toBe(1.5)
-  expect(r.subagents_usd).toBe(0.5)
-  expect(r.main).toEqual({ turns: 1, input: 10, output: 20, cache_read: 30, cache_write: 40 })
-  expect(r.subagents[0].type).toBe('Explore')
-  // No task text in the record.
-  expect(text).not.toContain('Task a1')
-  // The /usage windows, as read.
-  expect(r.limits).toEqual([
-    { window: 'five_hour', percent_used: 12.5, resets_at: '2026-11-24T22:00:00Z' },
-    { window: 'seven_day', percent_used: 41, resets_at: null },
-  ])
-  expect(typeof r.limits_read_at).toBe('string')
-  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 12% · 7d 41%')
-  rateLimits = []
-
-  // TOKEN_LOG_HOME moves it; TOKEN_LOG=off stops it.
-  files.clear()
-  env.TOKEN_LOG_HOME = '/var/tl'
-  await $.turn.complete({ turnId: 'm2', ...DONE } as never)
-  await settle()
-  expect([...files.keys()]).toEqual(['/var/tl/cost/sess-1.json'])
-  files.clear()
-  env.TOKEN_LOG = 'off'
-  await $.turn.complete({ turnId: 'm3', ...DONE } as never)
-  await settle(false)
-  expect(files.size).toBe(0)
-  sessionUsd = 0
-})
-
-test('cost record: no session cost yet gives null main cost; unsafe ids are refused', async () => {
-  const l = { sessionId: 's', types: [], order: [], agents: {}, main: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, mainTurns: 0, sessionUsd: null, limits: [], limitsAt: null }
-  expect(costRecord(l, 's', 0).main_usd).toBeNull()
-  expect(isSafeId('216be8a9-f390-5737-904e-8abe3708475f')).toBe(true)
-  expect(isSafeId('../x')).toBe(false)
-  expect(isSafeId('a/b')).toBe(false)
-})
-
-test('a subagent turn with usage does not count as main; /clear starts the ledger over', async ($, on) => {
-  const now = Date.now()
-  sessionIdNow = 'sess-1'
-  sessionUsd = 1.0
-  await setup($, on, () => [agent('a1', 'running', 0.25, now - 1000)])
-  const used = { model: 'm', input_tokens: 100, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-  await $.turn.complete({ turnId: 'm1', ...DONE, usage: used } as never)
-  await $.turn.complete({ turnId: 's1', agentId: 'a1', ...DONE, usage: used } as never)
-  let texts = await paneTexts($, 'desktop')
-  expect(texts).toContain('1 turn')
-  expect(texts.join('\n')).toContain('200 tok')
-  // A late, smaller /cost reading does not lower the total.
-  sessionUsd = 0.5
-  await $.turn.complete({ turnId: 's2', agentId: 'a1', ...DONE } as never)
-  expect(await paneTexts($, 'desktop')).toContain('$1.00')
-  // /clear: a new session id, a new ledger.
-  sessionIdNow = 'sess-2'
-  sessionUsd = 0.1
-  await $.turn.complete({ turnId: 'm2', ...DONE, usage: used } as never)
-  texts = await paneTexts($, 'desktop')
-  expect(texts).toContain('1 turn')
-  expect(texts).toContain('$0.10')
-  sessionUsd = 0
-  sessionIdNow = 'sess-1'
-})
-
-test('plan limits: an empty reading keeps the last one, a lower one replaces it, /clear clears them', async ($, on) => {
-  const now = Date.now()
-  sessionIdNow = 'sess-1'
-  rateLimits = [{ kind: 'five_hour', percentUsed: 97 }, { kind: 'seven_day', percentUsed: 60 }]
-  await setup($, on, () => [agent('a1', 'running', 0.1, now - 1000)])
-  await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 97% · 7d 60%')
-  // No windows in this response: the last reading stays.
-  rateLimits = []
-  await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 97% · 7d 60%')
-  // The 5-hour window reset: the newer, lower reading wins.
-  rateLimits = [{ kind: 'five_hour', percentUsed: 3 }, { kind: 'seven_day', percentUsed: 61 }]
-  await poke($)
-  expect(await paneTexts($, 'desktop')).toContain('plan limits 5h 3% · 7d 61%')
-  // /clear: a new ledger with no limits until the next reading.
-  sessionIdNow = 'sess-2'
-  rateLimits = []
-  await poke($)
-  expect((await paneTexts($, 'desktop')).join('\n')).not.toContain('plan limits')
-  sessionIdNow = 'sess-1'
-})
-
-test('diff: insert, delete, change with word marks, context and line numbers', async () => {
-  const ins = diff('a\nb\nc\n', 'a\nb\nNEW\nc\n', 10)
-  expect(ins.add).toBe(1)
-  expect(ins.del).toBe(0)
-  expect(ins.lines.map(l => `${l.kind}${l.n}`)).toEqual([' 10', ' 11', '+12', ' 12'])
-
-  const del = diff('a\nb\nc', 'a\nc', null)
-  expect(del.lines.map(l => `${l.kind}${l.text}`)).toEqual([' a', '-b', ' c'])
-  expect(del.lines.every(l => l.n === null)).toBe(true)
-
-  const chg = diff('const right = fit(counts, w)', 'const right = fit(advisor, w)', 88)
-  expect(chg.lines.map(l => l.kind)).toEqual(['-', '+'])
-  const [minus, plus] = chg.lines
-  expect(minus?.text.slice(...(minus?.mark ?? [0, 0]))).toBe('counts')
-  expect(plus?.text.slice(...(plus?.mark ?? [0, 0]))).toBe('advisor')
-
-  // Far from a change, kept lines are left out: 2 lines of context each side.
-  const far = diff('1\n2\n3\n4\n5\n6\n7\n8', '1\n2\n3\n4\nX\n6\n7\n8', 1)
-  expect(far.lines.map(l => l.text)).toEqual(['3', '4', '5', 'X', '6', '7'])
-
-  expect(diff('', '', 1)).toEqual({ lines: [], add: 0, del: 0, cut: 0 })
-  // A big rewrite: no LCS table; every line counts; the hunk is capped at 40 lines.
-  const big = diff(Array.from({ length: 300 }, (_, i) => `old ${i}`).join('\n'), Array.from({ length: 300 }, (_, i) => `new ${i}`).join('\n'), 1)
-  expect(big.add).toBe(300)
-  expect(big.del).toBe(300)
-  expect(big.lines.length).toBe(40)
-  expect(big.cut).toBe(560)
-
-  expect(markOf('same', 'same')).toBeNull()
-  expect(markOf('abc', 'xyz')).toBeNull()
-  expect(lineOf('a\nb\nc', 'c')).toBe(3)
-  expect(lineOf('a', 'z')).toBeNull()
-})
-
-test('files: touch, change and commit; roles by type', async () => {
-  let l = touch([], '/r/a.ts', 'main', 1, true)
-  expect(l[0]).toMatchObject({ state: 'read', isActive: true, agents: ['main'] })
-  l = change(l, '/r/a.ts', 'w1', 2, { lines: [{ kind: '+', n: 1, text: 'x' }], cut: 0 }, 1, 0)
-  expect(l[0]).toMatchObject({ state: 'changed', isActive: false, agents: ['main', 'w1'], add: 1, del: 0 })
-  expect(l[0]?.hunks[0]?.agent).toBe('w1')
-  l = touch(l, '/r/b.ts', 'main', 3, false)
-  l = commit(l)
-  expect(l.map(f => f.state)).toEqual(['committed', 'read'])
-  expect(roleOf(undefined)).toBe('main')
-  expect(roleOf('general-purpose')).toBe('worker')
-  expect(roleOf('code-reviewer')).toBe('reviewer')
-  expect(roleOf('Explore')).toBe('explore')
-})
-
-test('pane: files in the lane of the agent that touched them; a press opens the diff; chips hide a role', async ($, on) => {
-  const now = Date.now()
-  const disk = new Map<string, string>([['/repo/src/b.ts', 'one\nconst x = fit(counts)\nthree\n']])
-  on('fs.read', (_: unknown, e: { path: string }) => {
-    const text = disk.get(e.path)
-    if (text === undefined) throw new Error('ENOENT')
-    return { value: text }
+  on('process.run', (_: unknown, e: { argv: string[] }) => {
+    const path = e.argv[2] ?? ''
+    env.ghCalls.push(path)
+    const repo = /^repos\/example-org\/([a-z]+)\//.exec(path)?.[1] ?? ''
+    const out = path.includes('/pulls?') ? PULLS[repo] : CHECKS[repo]
+    return { value: out === undefined ? { exitCode: 1, stdout: '', stderr: 'not found' } : { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
   })
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('tool.call', () => ({ result: {} }))
-  await setup($, on, () => [agent('r1', 'running', 0.5, now - 5_000, 'code-reviewer')])
-  await poke($)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  return env
+}
 
-  await $.tool.call({ tool: 'Read', file_path: '/src/a.ts' })
-  await $.tool.call({ tool: 'Edit', file_path: '/repo/src/b.ts', old_string: 'const x = fit(counts)', new_string: 'const x = fit(advisor)', agentId: 'r1' } as never)
+// A text render of a tree: a row Box is one line (its texts joined by spaces), a column Box stacks its children.
+function lines(n: any): string[] {
+  if (n === null || n === undefined || typeof n !== 'object') return typeof n === 'string' && n.trim() !== '' ? [n] : []
+  const label = n.props?.label ?? n.label
+  if (n.type === 'Text') return [String(n.text ?? (n.children ?? []).filter((c: any) => typeof c === 'string').join(''))].filter(x => x !== '')
+  if (n.type === 'Link') return [String(label ?? '')]
+  if (n.type === 'Button') return [`[${label ?? ''}]`]
+  const kids: string[][] = (n.children ?? []).map((c: any) => lines(c))
+  if ((n.props?.flexDirection ?? 'row') === 'row') {
+    const line = kids.flat().join(' ').replace(/\s+/g, ' ').trim()
+    return line === '' ? [] : [line]
+  }
+  return kids.flat()
+}
 
-  // The lanes' file rows are behind "N files ▸".
-  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // The main lane only read a.ts: it shows "0 files" and has no toggle.
-  expect(await ui.find({ key: 'lf-main' })).toBeUndefined()
-  await ui.press({ key: 'lf-r1' })
+async function render($: any, surface = 'desktop', site: any = PANE): Promise<string> {
+  const ui = await $.ui.mount({ ...site, surface })
+  const root = (await ui.findAll({ type: 'Box' }))[0]
   await ui.unmount()
-  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // The main lane lists no file (a.ts was only read); the reviewer's lane has b.ts with its counts.
-  expect((await ui.find({ key: 'lane-main' }))?.text).toContain('0 files')
-  expect((await ui.find({ key: 'lane-main' }))?.text).not.toContain('a.ts')
-  expect((await ui.find({ key: 'lane-main' }))?.text).not.toContain('b.ts')
-  const row = await ui.find({ key: 'f-r1|/repo/src/b.ts' })
-  expect(row?.text).toContain('b.ts')
-  expect(row?.text).toContain('+1')
-  expect(row?.text).toContain('−1')
-  expect((await ui.find({ type: 'Text', text: 'REVIEWER' }))).toBeDefined()
-  await ui.press({ key: 'f-r1|/repo/src/b.ts' })
-  await ui.unmount()
+  return lines(root).join('\n')
+}
 
-  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const all = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
-  expect(all.join('|')).toContain('line 2')
-  // The changed words carry the stronger mark.
-  const marks = (await ui.findAll({ type: 'Text' })).filter(t => t.props.backgroundColor !== undefined).map(t => t.text)
-  expect(marks).toEqual(['counts', 'advisor'])
-  // Hide reviewers: the lane goes; the totals stay.
-  await ui.press({ key: 'role-reviewer' })
+async function texts($: any, site: any = PANE, surface = 'desktop'): Promise<string[]> {
+  const ui = await $.ui.mount({ ...site, surface })
+  const t = (await ui.findAll({ type: 'Text' })).map((x: { text?: string }) => x.text ?? '')
+  const l = (await ui.findAll({ type: 'Link' })).map((x: any) => `${x.props?.label ?? x.label}→${x.props?.href ?? x.href}`)
   await ui.unmount()
-  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ key: 'f-r1|/repo/src/b.ts' })).toBeUndefined()
-  expect((await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').join('|')).toContain('Subagents · 1')
-  await ui.unmount()
+  return [...t, ...l]
+}
 
-  // Show reviewers again; a commit marks the changed file committed (terminal: a plain list).
-  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'role-reviewer' })
-  await ui.unmount()
-  await $.tool.call({ tool: 'Bash', command: 'git commit -m "x"' })
-  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // A lane lists only changed files: the read file a.ts is not in the terminal list.
-  expect(await term.find({ type: 'Text', text: /a\.ts/ })).toBeUndefined()
-  expect((await term.find({ type: 'Text', text: /b\.ts/ }))?.text).toContain('✔')
-  await term.unmount()
+async function poll($: any) {
+  // The poll runs from a timer; a test runs it through the command that opens the pane, then reads.
+  await $.command.run({ command: 'agents-pane', args: '' } as never)
+}
+
+test('root-cause guard: the mod never opens the pane by itself; only the band press or /agents-pane does', async ($, on) => {
+  const env = await engine($, on)
+  await $.turn.start({ text: 'start the fleet', turnId: 't1' })
+  await $.tool.call({ tool: 'Bash', command: 'git status' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/a.md' } as never)
+  await $.agent.spawn({ prompt: 'x', description: 'x', subagentType: 'worker' } as never).catch(() => {})
+  expect(env.opens.length).toBe(0)
+  await $.command.run({ command: 'agents-pane', args: '' } as never)
+  expect(env.opens.length).toBe(1)
 })
 
-test('review fixes: a one-line change in a long file stays one line; each lane shows its own part', async () => {
-  const before = Array.from({ length: 300 }, (_, i) => `line ${i}`)
-  const after = [...before]
-  after[150] = 'changed'
-  const d = diff(before.join('\n'), after.join('\n'), 1)
-  expect([d.add, d.del]).toEqual([1, 1])
-  expect(d.lines.filter(l => l.kind !== ' ').map(l => `${l.kind}${l.n}`)).toEqual(['-151', '+151'])
-  // A huge single line is clipped.
-  expect(diff('x', 'y'.repeat(5000), 1).lines[1]?.text.length).toBe(400)
-
-  let l = touch([], '/r/a.ts', 'e1', 1, false)
-  l = change(l, '/r/a.ts', 'main', 2, null, 5, 2)
-  expect(l[0]?.by.e1).toEqual({ state: 'read', add: 0, del: 0, isActive: false })
-  expect(l[0]?.by.main).toEqual({ state: 'changed', add: 5, del: 2, isActive: false })
-  expect(commit(l)[0]?.by.main?.state).toBe('committed')
-  expect(commit(l)[0]?.by.e1?.state).toBe('read')
-
-  expect(utf8Bytes('aé日🙂')).toBe(1 + 2 + 3 + 4)
+test('a question dialog waits while its call runs: the tab title counts it, then drops it', async ($, on) => {
+  // The test harness draws nothing while a tool call hook is in flight, so the wait is seen through the
+  // retitle of the open pane ("Waits 1"), which the mod makes when the count changes.
+  const env = await engine($, on, [])
+  await $.command.run({ command: 'agents-pane', args: '' } as never)
+  await $.tool.call({ tool: 'AskUserQuestion', tool_use_id: 'q1', questions: [{ question: 'Which format?' }] } as never)
+  expect(env.opens.map(o => o.title)).toEqual(['Fleet', 'Waits 1', 'Fleet'])
+  await $.tool.call({ tool: 'ExitPlanMode', tool_use_id: 'p1', plan: 'x' } as never)
+  expect(env.opens.map(o => o.title).slice(-2)).toEqual(['Waits 1', 'Fleet'])
 })
 
-test('card: the role once, the model neutral, a status icon in its color', async ($, on) => {
-  const now = Date.now()
-  await setup($, on, () => [agent('r1', 'running', 0.5, now - 5_000, 'reviewer'), agent('g1', 'completed', 0.1, now - 9_000, 'general-purpose')])
-  await poke($)
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
-  // In each card the role shows once; a type that adds nothing ("reviewer", "general-purpose") is left out.
-  const r1 = (await ui.find({ key: 'r1' }))?.text ?? ''
-  expect(r1.match(/reviewer/gi)?.length).toBe(1)
-  expect((await ui.find({ key: 'g1' }))?.text).not.toContain('general-purpose')
-  expect(texts.length).toBeGreaterThan(0)
-  // Line 2: model · time · tokens, in the neutral dim style (no model color).
-  const meta = await ui.findAll({ type: 'Text', text: /^sonnet 5\.5 · / })
-  expect(meta.length).toBe(2)
-  expect(meta.every(m => m.props.color === undefined && m.props.dimColor === true)).toBe(true)
-  // The status is an icon in its color; there is no status word.
-  const icons = await ui.findAll({ type: 'Text', text: /^(●|✓)$/ })
-  // The reviewer is running (●, accent), the other agent and the idle main conversation are done (✓, success).
-  expect(icons.map(w => `${w.text}:${String(w.props.color)}`).sort()).toEqual(['●:suggestion', '✓:success', '✓:success'])
-  expect(await ui.find({ type: 'Text', text: /^(running|done)$/ })).toBeUndefined()
-  // Each icon sits in a slot of one fixed width, so a ● that turns into a ✓ does not move the role or the title.
-  const slots = await ui.findAll({ key: 'status' })
-  expect(slots.length).toBe(3)
-  expect(slots.every(b => b.props.width === 2 && b.props.flexShrink === 0)).toBe(true)
+test('the band shows only while something waits; pressing Open opens the pane', async ($, on) => {
+  const env = await engine($, on, [])
+  expect(await render($, 'desktop', BAND)).toBe('')
+  await $.tool.run({ tool: 'mcp__agents-pane__waits_add', what: 'Paste the key into the form', first_action: 'Open the form' } as never)
+  expect(await render($, 'desktop', BAND)).toBe('● 1 thing waits on you Paste the key into the form [Open]')
+  expect(await render($, 'terminal', BAND)).toBe('● 1 thing waits on you Paste the key into the form [Open]')
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'open' })
   await ui.unmount()
-  expect(typeLabel('Explore')).toBe('')
-  expect(typeLabel('code-reviewer')).toBe('code-reviewer')
-  expect(typeLabel('db-migrator')).toBe('db-migrator')
-  expect(typeLabel('review')).toBe('')
-  expect(typeLabel('explorer')).toBe('')
-  expect(typeLabel('Plan')).toBe('Plan')
+  expect(env.opens.length).toBe(1)
 })
 
-test('card at terminal width: the token row is one cut line, the status icon stays whole', async ($, on) => {
-  const now = Date.now()
-  await setup($, on, () => [agent('r1', 'running', 0.5, now - 5_000, 'code-reviewer')])
-  await poke($)
-  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 }, surface: 'terminal' })
-  const tok = await ui.find({ type: 'Text', text: /tok · in/ })
-  expect(tok?.props?.wrap).toBe('end')
-  expect(tok?.props?.maxLines).toBe(1)
-  // The status is an icon: it stays whole.
-  expect((await ui.find({ type: 'Text', text: '●' }))?.props?.color).toBe('suggestion')
-  // One cell for the icon in the terminal.
-  expect((await ui.find({ key: 'status' }))?.props?.width).toBe(1)
-  // The only shrinking part of the row holds the type, after the model, the time and the tokens (left-aligned).
-  expect((await ui.find({ type: 'Text', text: /code-reviewer/ }))?.props?.wrap).toBe('end')
-  const card = (await ui.find({ key: 'r1' }))?.text ?? ''
-  expect(card.indexOf(' tok')).toBeGreaterThan(-1)
-  expect(card.indexOf(' tok')).toBeLessThan(card.indexOf('code-reviewer'))
-  await ui.unmount()
+test('text render: the full pane with waits and a fleet (invented data)', async ($, on) => {
+  const env = await engine($, on)
+  await poll($)
+  // Wait for the first poll's GitHub look-ups (the harness runs the after(1) timer at once).
+  const r = await $.tool.run({ tool: 'mcp__agents-pane__waits_add', what: 'Run test round 3 on the test laptop', first_action: 'Open steps.md, run step 1', link: 'https://github.com/example-org/docs/blob/main/steps.md' } as never)
+  expect(String(r.result)).toContain('id: w')
+  const out = await render($)
+  expect(out).toBe(
+    [
+      'Waits on me 2',
+      '● Run test round 3 on the test laptop',
+      'Open steps.md, run step 1 open ↗ now',
+      '● Docs · glossary sweep is blocked',
+      'Pick the glossary format open ↗ 9m',
+      'Fleet 1 blocked · 1 quiet · 1 failed · 2 working · 1 ready',
+      '● Docs · glossary sweep blocked 9m',
+      '▲ Web · cache headers #88 quiet 24m ✕ CI 2/9 24m',
+      '✕ Search · index rebuild failed 3h',
+      '◐ Billing · ledger fix #212 working ✓ CI 2m',
+      '◐ Nomos · relock working not checked 5m',
+      '✓ Infra · log rotation #41 ready merged 1h',
+    ].join('\n'),
+  )
+  // No GitHub call names a skip-listed repo.
+  expect(env.ghCalls.some(p => /nomos|poros|chrysos/i.test(p))).toBe(false)
+  expect(env.ghCalls.length).toBeGreaterThan(0)
+})
+
+test('the skip list: a nomos child shows "not checked" and gets no GitHub call', async ($, on) => {
+  const env = await engine($, on, [child('F6', 'Nomos · relock · 2026-12-18', 'WORKING', 5)])
+  await poll($)
+  await new Promise(r => setTimeout(r, 20))
+  expect((await texts($)).join(' ')).toContain('not checked')
+  expect(env.ghCalls).toEqual([])
+})
+
+test('waits_add and waits_done: add, refuse bad input, remove', async ($, on) => {
+  await engine($, on, [])
+  const bad = await $.tool.run({ tool: 'mcp__agents-pane__waits_add', what: '', first_action: 'x' } as never)
+  expect(bad.deny).toContain('what is required')
+  const badLink = await $.tool.run({ tool: 'mcp__agents-pane__waits_add', what: 'Paste the key', first_action: 'Open the form', link: 'javascript:alert(1)' } as never)
+  expect(badLink.deny).toContain('https')
+  const ok = await $.tool.run({ tool: 'mcp__agents-pane__waits_add', what: 'Paste the key', first_action: 'Open the form' } as never)
+  const id = /id: (w[a-z0-9]+)/.exec(String(ok.result))?.[1] ?? ''
+  expect((await texts($)).join(' ')).toContain('Paste the key')
+  const done = await $.tool.run({ tool: 'mcp__agents-pane__waits_done', id } as never)
+  expect(String(done.result)).toContain('Removed')
+  expect((await texts($)).join(' ')).toContain('Nothing waits on you.')
+  const again = await $.tool.run({ tool: 'mcp__agents-pane__waits_done', id } as never)
+  expect(again.deny).toContain('No wait')
+})
+
+test('fleet unavailable: a dim line, never a blank, after a good read', async ($, on) => {
+  const env = await engine($, on)
+  await poll($)
+  await new Promise(r => setTimeout(r, 20))
+  env.list = 'error'
+  await poll($)
+  await new Promise(r => setTimeout(r, 20))
+  const t = (await texts($)).join(' | ')
+  expect(t).toContain('Fleet unavailable: server not connected')
+  // The last good rows stay.
+  expect(t).toContain('Billing · ledger fix')
+})
+
+test('no children and no waits: the pane says so in one line and shows no Fleet section', async ($, on) => {
+  await engine($, on, [])
+  await poll($)
+  expect(await render($)).toBe('Waits on me\nNothing waits on you.')
+})
+
+test('token-log record: version-1 keys and the turns list are written at a turn end', async ($, on) => {
+  const env = await engine($, on, [])
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 1, isAborted: false, usage: { input_tokens: 10, output_tokens: 5 } } as never)
+  await $.session.end({ reason: 'exit' } as never)
+  const text = env.files.get('/h/.claude/token-log/cost/sess-1.json') ?? ''
+  const rec = JSON.parse(text)
+  expect(rec.version).toBe(1)
+  for (const k of ['session_id', 'written_at', 'session_usd', 'main_usd', 'subagents_usd', 'limits', 'limits_read_at', 'main', 'subagents', 'turns']) expect(k in rec).toBe(true)
+  expect(rec.main.turns).toBe(1)
+  expect(rec.main.output).toBe(5)
+  expect(rec.turns.length).toBe(1)
+  expect(rec.turns[0].usd).toBe(0)
+})
+
+test('pure: buckets, quiet, sort, counts, PR and CI parsing, waits', async () => {
+  const kids = parseSessions(JSON.stringify({ ccr: { data: FLEET } })) ?? []
+  expect(kids.length).toBe(6)
+  const words = kids.map(c => lookOf(c, NOW).word)
+  expect(words).toEqual(['working', 'blocked', 'quiet 24m', 'ready', 'failed', 'working'])
+  const tones = kids.map(c => lookOf(c, NOW).tone)
+  expect(tones).toEqual(['blue', 'amber', 'amber', 'green', 'red', 'blue'])
+  expect(board(kids, NOW).map(c => c.id)).toEqual(['session_B2', 'session_C3', 'session_E5', 'session_A1', 'session_F6', 'session_D4'])
+  expect(counts(kids, NOW)).toBe('1 blocked · 1 quiet · 1 failed · 2 working · 1 ready')
+  // A done child older than 12 h leaves the board.
+  const old = parseSessions(JSON.stringify({ data: [child('Z9', 'Old', 'COMPLETED', 13 * 60)] })) ?? []
+  expect(board(old, NOW)).toEqual([])
+  expect(parseSessions('not json')).toBe(null)
+  expect(shortTitle('Infra · log rotation · 2026-12-18 · #41')).toBe('Infra · log rotation')
+  expect(sourceOf(JSON.stringify({ ccr: { session_context: { sources: [{ git_repository: { url: 'https://github.com/o/r.git' } }] }, external_metadata: { current_branches: { '': 'claude/x' } } } }))).toEqual({ owner: 'o', repo: 'r', branch: 'claude/x' })
+  expect(prOf(JSON.stringify([{ number: 7, state: 'closed', merged_at: '2026-01-01T00:00:00Z', head: { sha: SHA } }]), 'o', 'r')?.state).toBe('merged')
+  expect(prOf('[]', 'o', 'r')).toBe(null)
+  expect(ciOf(JSON.stringify({ check_runs: [{ status: 'in_progress', conclusion: null }] }))).toEqual({ state: 'running', failed: 0, total: 1 })
+  expect(ciOf(JSON.stringify({ check_runs: [] }))?.state).toBe('none')
+  const w = allWaits([], kids, NOW)
+  expect(w.map(x => x.first)).toEqual(['Pick the glossary format'])
+  expect(typeof waitOf({ what: 'x', first_action: 'y', link: 'http://plain' }, 'w1', NOW)).toBe('string')
+})
+
+test('an open that the surface does not place says why', async ($, on) => {
+  const env = await engine($, on, [])
+  env.placeReason = 'no-surface: no surface is attached'
+  const r = await $.command.run({ command: 'agents-pane', args: '' } as never)
+  expect(String((r as { text?: string }).text)).toBe('The pane waits to be shown: no-surface: no surface is attached')
 })
