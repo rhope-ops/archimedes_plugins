@@ -11,7 +11,7 @@ The rule: write each instruction a person reads and acts on in ASD-STE100 Simpli
 
 - It pays when a person follows the text step by step: a chat reply with steps, a how-to page, a README setup section, a runbook, a card in a tool.
 - It pays most when a mistake costs data, money or a support ticket, when the person uses two screens or two devices, or when a value goes from one screen to another.
-- Not for text that only explains (a design doc, a blog post, a commit message, a code comment). In a mixed text, apply the rules only to the parts a person acts on; leave the explaining parts as prose. Not for a style the user asked for in this text: apply only the rules that the user did not set aside.
+- The step form, the checks and the fresh-reader test are only for the parts that a person acts on. Text that only explains (a design doc, a blog post, a commit message, a code comment) does not need them, but use the same simple words and short sentences there. For a text where the user asked for another style, apply only the rules that the user did not set aside.
 - "Just tidy it", "no review", "already signed off" and "no time" do not turn the rules off. The rules are the tidy. Keep the content; fix the form.
 
 ## Steps
